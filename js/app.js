@@ -12,7 +12,8 @@ import {
   expenseStats, settlementPlan, itineraryStats, myBalance,
   toggleCityVote, setDestination, regenerateItinerary, addItineraryItem,
   removeItineraryItem, moveItineraryItem, toggleItemVote, addExpense,
-  removeExpense, saveMember, joinTrip, createTrip, switchMe, resetDemo,
+  removeExpense, updateExpense, removeMember, toggleSettled,
+  saveMember, joinTrip, createTrip, switchMe, resetDemo,
   updateTripSettings, parseISO, scoreCityForMember
 } from "./store.js";
 
@@ -92,6 +93,29 @@ function scoreTone(score) {
   if (score >= 82) return "#2A9D8F";
   if (score >= 68) return "#E9A03B";
   return "#B48C7A";
+}
+
+function exportExpensesCSV() {
+  const trip = currentTrip();
+  const rows = [["日期", "支出项目", "分类", "金额（元）", "付款人", "参与人", "备注"]];
+  trip.expenses.forEach((e) => {
+    const cat = EXPENSE_CATEGORY_MAP[e.category] || EXPENSE_CATEGORY_MAP.other;
+    const payer = memberById(trip, e.payerId);
+    const names = (e.participants || []).map((id) => memberById(trip, id)?.name).filter(Boolean).join(" / ");
+    rows.push([e.date, e.title, cat.name, e.amount, payer?.name || "", names, e.note || ""]);
+  });
+  const cell = (v) => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
+  const csv = "\uFEFF" + rows.map((r) => r.map(cell).join(",")).join("\r\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "同行-" + trip.name.replace(/[\\/:*?"<>|]/g, "") + "-账单.csv";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  toast("账单已导出为 CSV");
 }
 
 const cityMonths = (city) => city.bestMonths.map((m) => m + "月").join(" / ");
@@ -184,7 +208,7 @@ function renderTripSwitcher(trip) {
   menu.innerHTML = getState().trips.map((t) => `
     <button class="trip-menu-item ${t.id === trip.id ? "active" : ""}" data-trip="${t.id}" type="button">
       <span>${esc(t.name)}</span>
-      <small>${t.members.length} 人 · ${t.days} 天</small>
+      <small>${t.members.length} 人 · ${t.days} 天${t.demo ? " · 示例" : ""}</small>
     </button>`).join("") + `
     <div class="trip-menu-sep"></div>
     <button class="trip-menu-item action" data-action="open-create" type="button">${icon("i-plus")} 新建一次旅行</button>
@@ -220,6 +244,7 @@ function renderTopbar(trip) {
       <span class="meta-pill accent">${cd.label}${cd.value ? " " + cd.value + cd.unit : ""}</span>
     </div>
     <div class="topbar-actions">
+      <button class="icon-btn mobile-ai" data-action="open-assistant" title="AI 助手" type="button">${icon("i-spark")}</button>
       <button class="btn ghost hide-sm" data-action="open-join" type="button">${icon("i-user-plus")} 加入</button>
       <button class="btn primary" data-action="open-create" type="button">${icon("i-plus")} 新建</button>
     </div>`;
@@ -270,6 +295,18 @@ function viewOverview(trip) {
   const day1 = (trip.itinerary[1] || []).slice(0, 3);
   const tags = consensusTags(trip).slice(0, 8);
   const br = budgetRange(trip);
+  const uniqueVoters = new Set(trip.candidates.flatMap((c) => c.votes));
+  const transfers = settlementPlan(trip);
+  const settledSet = new Set(trip.settledKeys || []);
+  const settledCount = transfers.filter((t) => settledSet.has(t.key)).length;
+  const steps = [
+    { title: "收齐偏好", desc: `${prefs.length}/${trip.members.length} 人已填`, done: prefs.length === trip.members.length, view: "team" },
+    { title: "目的地投票", desc: `${uniqueVoters.size}/${trip.members.length} 人已投`, done: uniqueVoters.size >= trip.members.length, view: "destinations" },
+    { title: "确定目的地", desc: city ? city.name : "等待定案", done: !!trip.destinationId, view: "destinations" },
+    { title: "行程定稿", desc: itin.items ? `${itin.items} 项安排` : "待生成", done: itin.items > 0, view: "itinerary" },
+    { title: "费用结清", desc: transfers.length ? `${settledCount}/${transfers.length} 笔已转账` : "账目已平", done: transfers.length === 0 || settledCount === transfers.length, view: "expenses" }
+  ];
+  const nextIdx = steps.findIndex((s) => !s.done);
 
   return `
     <section class="hero">
@@ -322,6 +359,19 @@ function viewOverview(trip) {
         <p>${trip.candidates.filter((c) => c.votes.length).length} 个候选 · ${new Set(trip.candidates.flatMap((c) => c.votes)).size} 人参与过投票</p>
       </div>
     </div>
+
+    <section class="next-steps">
+      <div class="next-head">
+        <span class="next-label">行动清单</span>
+        <p>${steps.filter((s) => s.done).length}/5 已完成</p>
+      </div>
+      <div class="step-track">
+        ${steps.map((s, i) => `<button class="step ${s.done ? "done" : ""} ${i === nextIdx ? "current" : ""}" data-view="${s.view}" type="button">
+          <span class="step-dot">${s.done ? icon("i-check") : i + 1}</span>
+          <span class="step-text"><strong>${s.title}</strong><small>${s.desc}</small></span>
+        </button>`).join("")}
+      </div>
+    </section>
 
     <div class="overview-grid">
       <section class="panel recommend">
@@ -435,10 +485,11 @@ function viewTeam(trip) {
       <div class="invite-main">
         <div class="invite-label">专属邀请码</div>
         <div class="invite-code" data-action="copy-invite">${trip.inviteCode}<button class="icon-btn" type="button" data-action="copy-invite" title="复制邀请码">${icon("i-copy")}</button></div>
-        <p>同学打开本页 → 输入邀请码 → 填写偏好，就能自动进入同一支队伍。</p>
+        <p>同学打开邀请链接，或输入邀请码 → 填写偏好，就能自动进入同一支队伍。</p>
       </div>
       <div class="invite-actions">
         <button class="btn light" data-action="share-invite" type="button">${icon("i-share")} 分享给同学</button>
+        <button class="btn glass" data-action="copy-invite-link" type="button">${icon("i-copy")} 复制邀请链接</button>
         <div class="invite-note">${pending.length ? pending.map((m) => esc(m.name)).join("、") + " 还没填偏好" : "所有成员的偏好都已收集完成"}</div>
       </div>
     </section>
@@ -681,6 +732,8 @@ function viewExpenses(trip) {
   const stats = expenseStats(trip);
   const rows = balanceTable(trip);
   const transfers = settlementPlan(trip);
+  const settledSet = new Set(trip.settledKeys || []);
+  const settledCount = transfers.filter((t) => settledSet.has(t.key)).length;
   const mine = myBalance(trip);
   const itin = itineraryStats(trip);
   const perPerson = trip.members.length ? stats.total / trip.members.length : 0;
@@ -707,6 +760,7 @@ function viewExpenses(trip) {
         <p>${trip.expenses.length} 笔支出 · ${trip.members.length} 人参与 · 每一笔都算得清楚</p>
       </div>
       <div class="page-actions">
+        <button class="btn ghost" data-action="export-csv" type="button">${icon("i-ticket")} 导出账单</button>
         <button class="btn primary" data-action="open-expense" type="button">${icon("i-plus")} 记一笔</button>
       </div>
     </div>
@@ -745,18 +799,22 @@ function viewExpenses(trip) {
 
     <section class="panel">
       <div class="panel-head">
-        <div><div class="eyebrow">${icon("i-spark")} 智能结算</div><h3>谁该给谁钱 <span class="pill">最少 ${transfers.length} 笔</span></h3></div>
+        <div><div class="eyebrow">${icon("i-spark")} 智能结算</div><h3>谁该给谁钱 <span class="pill">最少 ${transfers.length} 笔</span>${transfers.length ? `<span class="pill soft">${settledCount}/${transfers.length} 已结清</span>` : ""}</h3></div>
         <button class="link-btn" data-action="copy-settle" type="button">${icon("i-copy")} 复制方案</button>
       </div>
       ${transfers.length ? `<div class="settle-list">
-        ${transfers.map((t) => `<div class="settle-row">
+        ${transfers.map((t) => {
+          const done = settledSet.has(t.key);
+          return `<div class="settle-row ${done ? "done" : ""}">
+          <button class="settle-check ${done ? "done" : ""}" data-action="toggle-settled" data-key="${esc(t.key)}" type="button" title="${done ? "标记为未结清" : "标记为已结清"}">${done ? icon("i-check") : ""}</button>
           <span class="settle-person"><i style="background:${t.fromColor}"></i>${esc(t.from)}</span>
           <span class="settle-arrow">${icon("i-arrow")}</span>
           <span class="settle-person"><i style="background:${t.toColor}"></i>${esc(t.to)}</span>
           <strong>${money(t.amount)}</strong>
-        </div>`).join("")}
+        </div>`;
+        }).join("")}
       </div>` : `<div class="empty sm"><p>账目已经平了，不需要任何转账。</p></div>`}
-      <p class="panel-sub">基于每笔支出的付款人与参与人自动计算，并按最少转账次数匹配。</p>
+      <p class="panel-sub">基于每笔支出的付款人与参与人自动计算，并按最少转账次数匹配。转账完成后点左侧圆点标记，修改账目会自动重算。</p>
     </section>
 
     <section class="panel">
@@ -784,6 +842,7 @@ function viewExpenses(trip) {
             <div class="exp-title"><strong>${esc(e.title)}</strong><small>${fmtDate(e.date)} · ${esc(payer?.name || "已退出")} 付款 · ${e.participants.length} 人参与${e.note ? " · " + esc(e.note) : ""}</small></div>
             <div class="exp-cat">${esc(cat.name)}</div>
             <strong class="exp-amount">${money(e.amount)}</strong>
+            <button class="icon-btn tiny" data-action="edit-expense" data-id="${e.id}" title="编辑" type="button">${icon("i-edit")}</button>
             <button class="icon-btn tiny danger" data-action="del-expense" data-id="${e.id}" title="删除" type="button">${icon("i-trash")}</button>
           </div>`;
         }).join("") : `<div class="empty sm"><p>还没有支出记录，记下第一笔吧。</p></div>`}
@@ -799,6 +858,7 @@ function memberModal(id) {
   const m = memberById(trip, id);
   if (!m) return;
   const isMe = m.id === meId();
+  const canRemove = !isMe && me()?.role === "organizer";
   const cityNames = (m.wishes || []).map((c) => CITY_MAP[c]?.name).filter(Boolean);
   openModal(`
     ${modalHead(m.name + (isMe ? " · 我的偏好" : " 的出行偏好"), isMe ? "这些信息会参与目的地匹配与行程规划" : "只读视图，可临时切换身份体验")}
@@ -820,6 +880,7 @@ function memberModal(id) {
       ${m.note ? `<div class="detail-block"><span>备注</span><p class="quote">“${esc(m.note)}”</p></div>` : ""}
     </div>
     <div class="modal-foot">
+      ${canRemove ? `<button class="btn ghost danger-text" type="button" data-action="remove-member" data-id="${m.id}" style="margin-right:auto">移出队伍</button>` : ""}
       ${isMe ? `<button class="btn primary" type="button" data-action="open-pref">编辑我的偏好</button>` : `<button class="btn ghost" type="button" data-action="switch-me" data-id="${m.id}">切换为 TA 体验</button>`}
     </div>
   `);
@@ -900,12 +961,12 @@ function createModal() {
   `);
 }
 
-function joinModal() {
+function joinModal(prefill = "") {
   openModal(`
     ${modalHead("加入一趟旅行", "输入同学发给你的 6 位邀请码")}
     <form data-form="join" class="modal-form">
       <div class="modal-body">
-        <label class="field"><span>邀请码</span><input name="code" required maxlength="8" placeholder="例如 GRAD26" style="text-transform:uppercase;letter-spacing:.18em;font-weight:700" /></label>
+        <label class="field"><span>邀请码</span><input name="code" required maxlength="8" value="${esc(prefill)}" placeholder="例如 GRAD26" style="text-transform:uppercase;letter-spacing:.18em;font-weight:700" /></label>
         <div class="field-row">
           <label class="field"><span>我的昵称</span><input name="name" required maxlength="12" placeholder="如：唐果" /></label>
           <label class="field"><span>出发城市</span><input name="origin" maxlength="12" placeholder="如：长沙" /></label>
@@ -921,40 +982,45 @@ function joinModal() {
   `);
 }
 
-function expenseModal() {
+let editingExpenseId = null;
+
+function expenseModal(expenseId = null) {
   const trip = currentTrip();
   const my = me();
+  const e = expenseId ? trip.expenses.find((x) => x.id === expenseId) : null;
+  editingExpenseId = e ? e.id : null;
+  const selected = new Set(e ? e.participants : trip.members.map((m) => m.id));
   openModal(`
-    ${modalHead("记一笔支出", "谁付的钱、谁参与了，决定最后怎么摊")}
+    ${modalHead(e ? "编辑这笔支出" : "记一笔支出", e ? "修改后会自动重新计算分摊与结算" : "谁付的钱、谁参与了，决定最后怎么摊")}
     <form data-form="expense" class="modal-form">
       <div class="modal-body">
         <div class="field-row">
-          <label class="field"><span>支出名称</span><input name="title" required maxlength="24" placeholder="如：民宿尾款" /></label>
-          <label class="field"><span>金额（元）</span><input name="amount" type="number" min="0.01" step="0.01" required placeholder="0.00" /></label>
+          <label class="field"><span>支出名称</span><input name="title" required maxlength="24" placeholder="如：民宿尾款" value="${e ? esc(e.title) : ""}" /></label>
+          <label class="field"><span>金额（元）</span><input name="amount" type="number" min="0.01" step="0.01" required placeholder="0.00" value="${e ? e.amount : ""}" /></label>
         </div>
         <div class="field">
           <span>分类</span>
           <div class="choice-grid compact">
-            ${EXPENSE_CATEGORIES.map((c, i) => `<label class="choice"><input type="radio" name="category" value="${c.id}" ${i === 0 ? "checked" : ""}/><span>${c.icon} ${c.name}</span></label>`).join("")}
+            ${EXPENSE_CATEGORIES.map((c, i) => `<label class="choice"><input type="radio" name="category" value="${c.id}" ${(e ? e.category === c.id : i === 0) ? "checked" : ""}/><span>${c.icon} ${c.name}</span></label>`).join("")}
           </div>
         </div>
         <div class="field-row">
           <label class="field"><span>谁付的钱</span>
-            <select name="payerId">${trip.members.map((m) => `<option value="${m.id}" ${m.id === (my?.id || "") ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select>
+            <select name="payerId">${trip.members.map((m) => `<option value="${m.id}" ${(e ? e.payerId === m.id : m.id === (my?.id || "")) ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select>
           </label>
-          <label class="field"><span>日期</span><input name="date" type="date" value="${todayISO()}" /></label>
+          <label class="field"><span>日期</span><input name="date" type="date" value="${e ? e.date : todayISO()}" /></label>
         </div>
         <div class="field">
           <span>参与分摊的人 <small>默认全员</small></span>
           <div class="choice-grid people">
-            ${trip.members.map((m) => `<label class="choice"><input type="checkbox" name="participants" value="${m.id}" checked/><span>${esc(m.name)}</span></label>`).join("")}
+            ${trip.members.map((m) => `<label class="choice"><input type="checkbox" name="participants" value="${m.id}" ${selected.has(m.id) ? "checked" : ""}/><span>${esc(m.name)}</span></label>`).join("")}
           </div>
         </div>
-        <label class="field"><span>备注</span><input name="note" maxlength="30" placeholder="可选" /></label>
+        <label class="field"><span>备注</span><input name="note" maxlength="30" placeholder="可选" value="${e ? esc(e.note || "") : ""}" /></label>
       </div>
       <div class="modal-foot">
         <button class="btn ghost" type="button" data-action="close-modal">取消</button>
-        <button class="btn primary" type="submit">保存这笔</button>
+        <button class="btn primary" type="submit">${e ? "保存修改" : "保存这笔"}</button>
       </div>
     </form>
   `);
@@ -1133,12 +1199,18 @@ function onDocumentClick(e) {
       copyText(trip.inviteCode, "邀请码已复制");
       break;
     case "share-invite": {
-      const text = `「${trip.name}」邀请你加入毕业旅行拼团，邀请码：${trip.inviteCode}。打开：${location.href.split("#")[0]}`;
+      const link = location.origin + location.pathname + "?join=" + encodeURIComponent(trip.inviteCode);
+      const text = `「${trip.name}」邀请你加入毕业旅行拼团，打开链接直接入队：${link}`;
       if (navigator.share) {
-        navigator.share({ title: trip.name, text }).catch(() => {});
+        navigator.share({ title: trip.name, text, url: link }).catch(() => {});
       } else {
-        copyText(text, "邀请文案已复制，发给同学吧");
+        copyText(text, "邀请链接已复制，发给同学吧");
       }
+      break;
+    }
+    case "copy-invite-link": {
+      const link = location.origin + location.pathname + "?join=" + encodeURIComponent(trip.inviteCode);
+      copyText(link, "邀请链接已复制");
       break;
     }
     case "vote-city": {
@@ -1215,6 +1287,29 @@ function onDocumentClick(e) {
       });
       break;
     case "open-expense": expenseModal(); break;
+    case "edit-expense": expenseModal(actionEl.dataset.id); break;
+    case "export-csv": exportExpensesCSV(); break;
+    case "toggle-settled": {
+      const nowDone = toggleSettled(actionEl.dataset.key);
+      toast(nowDone ? "已标记为结清" : "已取消结清标记");
+      break;
+    }
+    case "remove-member": {
+      const target = memberById(trip, actionEl.dataset.id);
+      if (!target) break;
+      confirmModal({
+        title: "把 " + target.name + " 移出队伍？",
+        text: "TA 的偏好、投票与分摊记录会一起移除，费用会自动重新结算。",
+        confirmText: "移出队伍",
+        danger: true,
+        onConfirm: () => {
+          const ok = removeMember(target.id);
+          closeModal();
+          toast(ok ? "已将 " + target.name + " 移出队伍" : "无法移出该成员", ok ? "ok" : "warn");
+        }
+      });
+      break;
+    }
     case "del-expense":
       confirmModal({
         title: "删除这笔支出？",
@@ -1332,7 +1427,7 @@ function onDocumentSubmit(e) {
     if (!amount || amount <= 0) { toast("金额需要大于 0", "warn"); return; }
     const participants = fd.getAll("participants");
     if (!participants.length) { toast("至少选择一位参与分摊的人", "warn"); return; }
-    addExpense({
+    const payload = {
       title: String(fd.get("title") || "").trim(),
       amount,
       category: String(fd.get("category") || "other"),
@@ -1340,9 +1435,17 @@ function onDocumentSubmit(e) {
       participants,
       date: String(fd.get("date") || todayISO()),
       note: String(fd.get("note") || "").trim()
-    });
-    closeModal();
-    toast("已记账，分摊方案已更新");
+    };
+    if (editingExpenseId) {
+      updateExpense(editingExpenseId, payload);
+      editingExpenseId = null;
+      closeModal();
+      toast("已更新，分摊方案重新计算");
+    } else {
+      addExpense(payload);
+      closeModal();
+      toast("已记账，分摊方案已更新");
+    }
     return;
   }
 
@@ -1375,10 +1478,31 @@ function onDocumentSubmit(e) {
 /* ---------- 启动 ---------- */
 
 function boot() {
-  const initial = new URLSearchParams(location.search).get("view");
-  if (initial && VIEWS.some((v) => v.id === initial)) setView(initial);
+  const params = new URLSearchParams(location.search);
+  const initial = params.get("view");
+  const joinCode = (params.get("join") || "").trim().toUpperCase();
+  let invitedTrip = null;
+  if (joinCode) {
+    invitedTrip = getState().trips.find((t) => t.inviteCode.toUpperCase() === joinCode) || null;
+    if (invitedTrip) setCurrentTrip(invitedTrip.id);
+    setView("team");
+  } else if (initial && VIEWS.some((v) => v.id === initial)) {
+    setView(initial);
+  }
   render();
   subscribe(() => render());
+
+  if (joinCode) {
+    setTimeout(() => {
+      if (invitedTrip) {
+        joinModal(joinCode);
+        toast("邀请码已填好，确认昵称就能加入");
+      } else {
+        toast("邀请链接无效，或这趟旅行不在当前浏览器", "warn");
+      }
+    }, 420);
+    try { history.replaceState(null, "", location.pathname + "?view=team"); } catch (err) { /* ignore */ }
+  }
 
   document.addEventListener("click", onDocumentClick);
   document.addEventListener("submit", onDocumentSubmit);

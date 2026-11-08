@@ -124,6 +124,7 @@ function seedState() {
   const trip = {
     id: "trip_demo",
     name: "毕业旅行 · 去看海",
+    demo: true,
     destinationId: "xiamen",
     startDate: start,
     days: 4,
@@ -251,66 +252,71 @@ function voteSeed(members, idx, ratio = 0.72) {
 
 export function generateItinerary(trip, city, members) {
   const days = clamp(Number(trip.days) || 3, 1, 7);
-  const pool = [...(city?.spots || [])];
+  const all = city?.spots || [];
+  const daySpots = all.filter((s) => s.type === "spot" || s.type === "fun" || s.type === "transport");
+  const foods = all.filter((s) => s.type === "food");
+  const nights = all.filter((s) => s.type === "night");
   const result = {};
-  const used = new Set();
-  let cursor = 0;
   let itemIndex = 0;
+  const pools = { spot: [...daySpots], food: [...foods], night: [...nights] };
+  const used = { spot: 0, food: 0, night: 0 };
 
-  const take = () => {
-    while (cursor < pool.length && used.has(cursor)) cursor++;
-    if (cursor < pool.length) {
-      const spot = pool[cursor];
-      used.add(cursor);
-      cursor++;
-      return spot;
-    }
-    return null;
+  const take = (kind) => {
+    const pool = pools[kind];
+    if (!pool || used[kind] >= pool.length) return null;
+    return pool[used[kind]++];
   };
 
-  const make = (day, time, spot, fallbackTitle) => {
+  const make = (day, time, kind, fallback) => {
+    const spot = take(kind);
     const item = {
       id: uid("i"),
       day,
       time,
-      title: spot ? spot.title : fallbackTitle,
-      place: spot ? spot.place : "自由活动",
-      type: spot ? spot.type : "fun",
-      cost: spot ? spot.cost : 0,
-      duration: spot ? spot.duration : "2h",
-      note: spot ? spot.desc : "留给临时起意的时间",
+      title: spot ? spot.title : fallback.title,
+      place: spot ? spot.place : fallback.place || "自由活动",
+      type: spot ? spot.type : kind === "food" ? "food" : kind === "night" ? "night" : "fun",
+      cost: spot ? spot.cost : fallback.cost || 0,
+      duration: spot ? spot.duration : fallback.duration || "1.5h",
+      note: spot ? spot.desc : fallback.note || "留给临时起意的时间",
       votes: voteSeed(members, itemIndex)
     };
     itemIndex++;
     return item;
   };
 
+  const lunch = (d) => make(d, "12:00", "food", { title: "午餐 · 本地小吃", place: "住处附近", cost: 55, duration: "1.5h", note: "跟着本地人排队的那家准没错" });
+  const dinner = (d) => make(d, "19:00", "food", { title: "晚餐 · 一起下馆子", place: "老城区", cost: 85, duration: "2h", note: "今天想吃点好的" });
+
   for (let d = 1; d <= days; d++) {
     const list = [];
     if (days === 1) {
-      list.push(make(d, "09:30", take(), "抵达 · 城市初见"));
-      list.push(make(d, "12:00", null, "午餐 · 本地小吃"));
-      list.push(make(d, "14:00", take(), "自由漫步"));
-      list.push(make(d, "19:00", take(), "夜市扫街"));
+      list.push({ id: uid("i"), day: d, time: "09:30", title: "抵达" + city.name + " · 放下行李", place: "车站 / 机场", type: "transport", cost: 30, duration: "1.5h", note: "集合、买杯喝的，开始这趟旅行", votes: voteSeed(members, 0) });
+      itemIndex++;
+      list.push(lunch(d));
+      list.push(make(d, "14:00", "spot", { title: "城市漫步", cost: 0, duration: "2h" }));
+      list.push(dinner(d));
+      list.push(make(d, "21:00", "night", { title: "夜色散步", cost: 0, duration: "1.5h" }));
     } else if (d === 1) {
       list.push({ id: uid("i"), day: d, time: "14:00", title: "抵达" + city.name + " · 入住民宿", place: "车站 / 机场", type: "transport", cost: 30, duration: "1.5h", note: "集合、放下行李，先去买杯喝的", votes: voteSeed(members, 0) });
       itemIndex++;
-      list.push(make(d, "16:30", take(), "老城随便走走"));
-      list.push(make(d, "19:00", take(), "第一顿 · 接风"));
-      if (days >= 3) list.push(make(d, "21:00", take(), "夜色散步"));
+      list.push(make(d, "16:30", "spot", { title: "老城随便走走", cost: 0, duration: "2h" }));
+      list.push(dinner(d));
+      if (days >= 3) list.push(make(d, "21:00", "night", { title: "夜色散步", cost: 0, duration: "1.5h" }));
     } else if (d === days) {
-      list.push(make(d, "09:00", take(), "最后的city walk"));
-      list.push({ id: uid("i"), day: d, time: "11:30", title: "午餐 · 把想吃的补上", place: "住处附近", type: "food", cost: 55, duration: "1.5h", note: "", votes: voteSeed(members, 4) });
+      list.push(make(d, "09:00", "spot", { title: "最后的 city walk", cost: 0, duration: "2h" }));
+      list.push(lunch(d));
       list.push({ id: uid("i"), day: d, time: "14:00", title: "返程 · 打包一杯咖啡", place: "车站 / 机场", type: "transport", cost: 30, duration: "2h", note: "记得清点证件和充电器", votes: voteSeed(members, 5) });
+      itemIndex++;
     } else {
-      list.push(make(d, "09:00", take(), "早午餐 · 慢慢起床"));
-      list.push(make(d, "11:30", null, "午餐 · 本地小吃"));
-      list.push(make(d, "14:00", take(), "下午的重头戏"));
-      list.push(make(d, "16:30", take(), "顺路的小惊喜"));
-      list.push(make(d, "19:00", take(), "晚餐 · 一起下馆子"));
-      if (days >= 4) list.push(make(d, "21:00", take(), "夜游 · 不想太早回去"));
+      list.push(make(d, "09:00", "spot", { title: "早上好 · 慢慢起床", cost: 0, duration: "2h" }));
+      list.push(lunch(d));
+      list.push(make(d, "14:00", "spot", { title: "下午的重头戏", cost: 0, duration: "2.5h" }));
+      list.push(make(d, "16:30", "spot", { title: "顺路的小惊喜", cost: 0, duration: "1.5h" }));
+      list.push(dinner(d));
+      if (days >= 4) list.push(make(d, "21:00", "night", { title: "夜游 · 不想太早回去", cost: 0, duration: "1.5h" }));
     }
-    result[d] = list;
+    result[d] = list.sort((a, b) => a.time.localeCompare(b.time));
   }
   return result;
 }
@@ -446,7 +452,16 @@ export function settlementPlan(trip) {
     const c = creditors[j];
     const amount = Math.min(-d.balance, c.balance);
     if (amount > 0.01) {
-      transfers.push({ from: d.name, fromColor: d.color, to: c.name, toColor: c.color, amount: round2(amount) });
+      transfers.push({
+        key: d.id + ">" + c.id,
+        fromId: d.id,
+        toId: c.id,
+        from: d.name,
+        fromColor: d.color,
+        to: c.name,
+        toColor: c.color,
+        amount: round2(amount)
+      });
       d.balance = round2(d.balance + amount);
       c.balance = round2(c.balance - amount);
     }
@@ -569,7 +584,26 @@ export function addExpense(payload) {
     date: payload.date || todayISO(),
     note: payload.note || ""
   });
+  trip.settledKeys = [];
   addActivity(trip, (payer?.name || "有人") + " 记了一笔「" + payload.title + "」" + money(payload.amount), "money");
+  emit();
+}
+
+export function updateExpense(id, payload) {
+  const trip = currentTrip();
+  const e = trip.expenses.find((x) => x.id === id);
+  if (!e) return;
+  Object.assign(e, {
+    title: payload.title,
+    amount: round2(Number(payload.amount) || 0),
+    payerId: payload.payerId,
+    participants: payload.participants && payload.participants.length ? payload.participants : trip.members.map((m) => m.id),
+    category: payload.category || "other",
+    date: payload.date || todayISO(),
+    note: payload.note || ""
+  });
+  trip.settledKeys = [];
+  addActivity(trip, (me()?.name || "有人") + " 修改了费用「" + payload.title + "」", "money");
   emit();
 }
 
@@ -577,8 +611,43 @@ export function removeExpense(id) {
   const trip = currentTrip();
   const e = trip.expenses.find((x) => x.id === id);
   trip.expenses = trip.expenses.filter((x) => x.id !== id);
+  trip.settledKeys = [];
   if (e) addActivity(trip, (me()?.name || "有人") + " 删除了费用「" + e.title + "」", "money");
   emit();
+}
+
+export function toggleSettled(key) {
+  const trip = currentTrip();
+  trip.settledKeys = trip.settledKeys || [];
+  const idx = trip.settledKeys.indexOf(key);
+  if (idx >= 0) trip.settledKeys.splice(idx, 1);
+  else trip.settledKeys.push(key);
+  emit();
+  return idx < 0;
+}
+
+export function removeMember(memberId) {
+  const trip = currentTrip();
+  if (memberId === meId()) return false;
+  const member = memberById(trip, memberId);
+  if (!member) return false;
+  const remaining = trip.members.filter((m) => m.id !== memberId);
+  if (!remaining.length) return false;
+  const fallback = remaining.find((m) => m.role === "organizer") || remaining[0];
+  trip.members = remaining;
+  trip.candidates.forEach((c) => { c.votes = (c.votes || []).filter((v) => v !== memberId); });
+  Object.values(trip.itinerary || {}).forEach((list) => list.forEach((item) => {
+    item.votes = (item.votes || []).filter((v) => v !== memberId);
+  }));
+  trip.expenses.forEach((e) => {
+    if (e.payerId === memberId) e.payerId = fallback.id;
+    e.participants = (e.participants || []).filter((p) => p !== memberId);
+    if (!e.participants.length) e.participants = trip.members.map((m) => m.id);
+  });
+  trip.settledKeys = [];
+  addActivity(trip, (me()?.name || "有人") + " 把 " + member.name + " 移出了队伍", "team");
+  emit();
+  return true;
 }
 
 export function saveMember(memberId, payload) {
