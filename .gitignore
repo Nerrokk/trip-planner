@@ -1,0 +1,10 @@
+# 临时截图与浏览器测试产物
+.shots/
+.trae-html-share-packages/
+*.log
+
+# 编辑器与系统文件
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
