@@ -474,8 +474,8 @@ function viewOverview(trip) {
       <section class="panel">
         <div class="panel-head"><div><div class="eyebrow">${icon("i-users")} 组内共识</div><h3>我们的共同点</h3></div><button class="link-btn" data-view="team" type="button">队伍 ${icon("i-arrow")}</button></div>
         <div class="budget-range">
-          <div class="budget-range-labels"><span>最低 ${money(br.min)}</span><span>中位 ${money(br.median)}</span><span>最高 ${money(br.max)}</span></div>
-          <div class="budget-track"><i></i><b style="left:${br.max ? ((br.median - br.min) / (br.max - br.min || 1)) * 100 : 50}%"></b></div>
+          ${br ? `<div class="budget-range-labels"><span>最低 ${money(br.min)}</span><span>中位 ${money(br.median)}</span><span>最高 ${money(br.max)}</span></div>
+          <div class="budget-track"><i></i><b style="left:${br.max ? ((br.median - br.min) / (br.max - br.min || 1)) * 100 : 50}%"></b></div>` : `<p class="panel-sub">等大家填完偏好后，这里会显示预算交集</p>`}
         </div>
         <div class="tag-cloud">${tags.map((t) => `<span class="tag-pill">${esc(t.tag)}<em>${t.n}</em></span>`).join("") || `<span class="muted">还没有人填偏好</span>`}</div>
       </section>
@@ -571,10 +571,11 @@ function viewTeam(trip) {
     <div class="consensus-grid">
       <section class="panel">
         <div class="eyebrow">预算交集</div>
-        <h3>${money(br.min)} — ${money(br.max)}</h3>
+        ${br ? `<h3>${money(br.min)} — ${money(br.max)}</h3>
         <p class="panel-sub">中位数 ${money(br.median)}，建议把人均控制在 ${money(br.median)} 以内</p>
         <div class="budget-track big"><i style="left:0;width:100%"></i><b style="left:${br.max ? ((br.median - br.min) / (br.max - br.min || 1)) * 100 : 50}%"></b></div>
-        <div class="budget-scale"><span>${money(br.min)}</span><span>${money(br.median)}</span><span>${money(br.max)}</span></div>
+        <div class="budget-scale"><span>${money(br.min)}</span><span>${money(br.median)}</span><span>${money(br.max)}</span></div>` : `<h3>暂无数据</h3>
+        <p class="panel-sub">等大家填完偏好，就能算出预算交集</p>`}
       </section>
       <section class="panel">
         <div class="eyebrow">旅行风格</div>

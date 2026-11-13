@@ -404,7 +404,7 @@ export function consensusTags(trip) {
 
 export function budgetRange(trip) {
   const budgets = trip.members.filter((m) => m.prefDone && Number(m.budget) > 0).map((m) => Number(m.budget));
-  if (!budgets.length) return { min: 0, max: 0, median: 0 };
+  if (!budgets.length) return null;
   return { min: Math.min(...budgets), max: Math.max(...budgets), median: median(budgets) };
 }
 
