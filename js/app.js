@@ -14,8 +14,14 @@ import {
   removeItineraryItem, moveItineraryItem, toggleItemVote, addExpense,
   removeExpense, updateExpense, removeMember, toggleSettled,
   saveMember, joinTrip, createTrip, switchMe, resetDemo,
-  updateTripSettings, parseISO, scoreCityForMember
+  updateTripSettings, parseISO, scoreCityForMember,
+  setCloudUser, mergeCloudTrips, upsertCloudTrip, dropTripLocal
 } from "./store.js";
+import {
+  cloud, initCloud, fetchCloudTrips, queueCloudSave, subscribeCloudTrip,
+  unsubscribeCloudTrip, onCloudStatus, cloudStatusLabel, cloudErrorMessage,
+  removeCloudMember, cloudTripPayload
+} from "./cloud.js";
 
 /* ---------- 常量与小工具 ---------- */
 
@@ -35,6 +41,63 @@ let activeDay = 1;
 let destFilter = "all";
 let assistantLog = [];
 let pendingConfirm = null;
+const syncedHashes = new Map();
+
+function tripHash(trip) {
+  try { return JSON.stringify(cloudTripPayload(trip)); } catch (e) { return ""; }
+}
+
+function applyRemoteTrip(serverTrip, silent = false) {
+  const local = currentTrip();
+  if (!local || local.id !== serverTrip.id) {
+    upsertCloudTrip(serverTrip);
+    syncedHashes.set(serverTrip.id, tripHash(serverTrip));
+    render();
+    return;
+  }
+  if ((serverTrip._version || 0) <= (local._version || 0)) return;
+  syncedHashes.set(serverTrip.id, tripHash(serverTrip));
+  upsertCloudTrip(serverTrip);
+  render();
+  if (!silent) toast("已同步队友的最新修改");
+}
+
+function scheduleCloudSync() {
+  const trip = currentTrip();
+  if (!cloud.enabled) return;
+  if (!trip || !trip.cloud) {
+    unsubscribeCloudTrip();
+    return;
+  }
+  if (cloud.status !== "online") return;
+  subscribeCloudTrip(trip.id, (remote) => applyRemoteTrip(remote));
+
+  const hash = tripHash(trip);
+  if (syncedHashes.get(trip.id) === hash) return;
+  syncedHashes.set(trip.id, hash);
+  const snapshot = trip;
+  queueCloudSave(snapshot, {
+    onSaved: (saved) => { snapshot._version = saved._version; },
+    onConflict: (server) => {
+      if (currentTrip() && currentTrip().id === server.id) {
+        applyRemoteTrip(server, true);
+        toast("检测到队友更新，已载入最新版本", "warn");
+      }
+    },
+    onError: (error) => {
+      syncedHashes.delete(snapshot.id);
+      const msg = cloudErrorMessage(error);
+      if (msg.includes("不在这个队伍") || msg.includes("not_member")) {
+        dropTripLocal(snapshot.id);
+        unsubscribeCloudTrip();
+        toast("你已被移出这趟旅行", "warn");
+        render();
+        return;
+      }
+      toast("云端同步失败：" + msg, "warn");
+    }
+  });
+}
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -208,7 +271,7 @@ function renderTripSwitcher(trip) {
   menu.innerHTML = getState().trips.map((t) => `
     <button class="trip-menu-item ${t.id === trip.id ? "active" : ""}" data-trip="${t.id}" type="button">
       <span>${esc(t.name)}</span>
-      <small>${t.members.length} 人 · ${t.days} 天${t.demo ? " · 示例" : ""}</small>
+      <small>${t.members.length} 人 · ${t.days} 天${t.cloud ? " · 云端" : t.demo ? " · 示例" : ""}</small>
     </button>`).join("") + `
     <div class="trip-menu-sep"></div>
     <button class="trip-menu-item action" data-action="open-create" type="button">${icon("i-plus")} 新建一次旅行</button>
@@ -224,9 +287,9 @@ function renderMeChip() {
     ${avatar(m)}
     <div class="me-text">
       <strong>${esc(m.name)}${m.role === "organizer" ? " · 组织者" : ""}</strong>
-      <span>${esc(m.origin || "未填出发地")}</span>
+      <span>${esc(m.origin || "未填出发地")}${currentTrip().cloud ? " · 云端身份" : ""}</span>
     </div>
-    <button class="icon-btn tiny" data-action="open-switch" title="切换演示身份" type="button">${icon("i-chevron")}</button>`;
+    <button class="icon-btn tiny" data-action="open-switch" title="${currentTrip().cloud ? "云端身份不可切换" : "切换演示身份"}" ${currentTrip().cloud ? "disabled style=\"opacity:.35\"" : ""} type="button">${icon("i-chevron")}</button>`;
 }
 
 function renderTopbar(trip) {
@@ -244,6 +307,7 @@ function renderTopbar(trip) {
       <span class="meta-pill accent">${cd.label}${cd.value ? " " + cd.value + cd.unit : ""}</span>
     </div>
     <div class="topbar-actions">
+      <span class="sync-pill ${cloud.status}" title="${esc(cloud.error || cloudStatusLabel())}"><i></i><span>${cloudStatusLabel()}</span></span>
       <button class="icon-btn mobile-ai" data-action="open-assistant" title="AI 助手" type="button">${icon("i-spark")}</button>
       <button class="btn ghost hide-sm" data-action="open-join" type="button">${icon("i-user-plus")} 加入</button>
       <button class="btn primary" data-action="open-create" type="button">${icon("i-plus")} 新建</button>
@@ -266,6 +330,7 @@ function render(trip) {
   document.title = trip.name + " · 同行";
   const m = me();
   if (m) $("#meChip").setAttribute("title", "当前身份：" + m.name);
+  scheduleCloudSync();
 }
 
 function renderView(trip) {
@@ -881,7 +946,7 @@ function memberModal(id) {
     </div>
     <div class="modal-foot">
       ${canRemove ? `<button class="btn ghost danger-text" type="button" data-action="remove-member" data-id="${m.id}" style="margin-right:auto">移出队伍</button>` : ""}
-      ${isMe ? `<button class="btn primary" type="button" data-action="open-pref">编辑我的偏好</button>` : `<button class="btn ghost" type="button" data-action="switch-me" data-id="${m.id}">切换为 TA 体验</button>`}
+      ${isMe ? `<button class="btn primary" type="button" data-action="open-pref">编辑我的偏好</button>` : (trip.cloud ? `<span class="muted small">云端旅行不能切换成员身份</span>` : `<button class="btn ghost" type="button" data-action="switch-me" data-id="${m.id}">切换为 TA 体验</button>`)}
     </div>
   `);
 }
@@ -1184,10 +1249,14 @@ function onDocumentClick(e) {
     case "open-create": $("#tripMenu").hidden = true; createModal(); break;
     case "open-join": $("#tripMenu").hidden = true; joinModal(); break;
     case "open-pref": prefsModal(); break;
-    case "open-switch": switchModal(); break;
+    case "open-switch":
+      if (trip.cloud) { toast("云端旅行使用当前登录身份，不能切换成员", "warn"); break; }
+      switchModal();
+      break;
     case "open-settings": $("#tripMenu").hidden = true; settingsModal(); break;
     case "open-member": memberModal(actionEl.dataset.id); break;
     case "switch-me":
+      if (trip.cloud) { toast("云端旅行不能切换成员身份", "warn"); break; }
       switchMe(actionEl.dataset.id);
       closeModal();
       toast("已切换为 " + (me()?.name || ""));
@@ -1302,7 +1371,16 @@ function onDocumentClick(e) {
         text: "TA 的偏好、投票与分摊记录会一起移除，费用会自动重新结算。",
         confirmText: "移出队伍",
         danger: true,
-        onConfirm: () => {
+        onConfirm: async () => {
+          if (trip.cloud) {
+            try {
+              await removeCloudMember(trip.id, target.id);
+            } catch (error) {
+              closeModal();
+              toast("移出失败：" + cloudErrorMessage(error), "warn");
+              return;
+            }
+          }
           const ok = removeMember(target.id);
           closeModal();
           toast(ok ? "已将 " + target.name + " 移出队伍" : "无法移出该成员", ok ? "ok" : "warn");
@@ -1365,7 +1443,7 @@ function onDocumentClick(e) {
   }
 }
 
-function onDocumentSubmit(e) {
+async function onDocumentSubmit(e) {
   const form = e.target.closest("form[data-form]");
   if (!form) return;
   e.preventDefault();
@@ -1393,7 +1471,7 @@ function onDocumentSubmit(e) {
   }
 
   if (type === "create") {
-    const trip = createTrip({
+    const trip = await createTrip({
       tripName: String(fd.get("tripName") || "毕业旅行").trim(),
       startDate: String(fd.get("startDate")),
       days: Number(fd.get("days")),
@@ -1402,14 +1480,19 @@ function onDocumentSubmit(e) {
       name: String(fd.get("name") || "我").trim(),
       origin: String(fd.get("origin") || "").trim()
     });
+    if (trip.cloud) syncedHashes.set(trip.id, tripHash(trip));
     closeModal();
     setView("overview");
-    toast("旅行已创建，邀请码 " + trip.inviteCode, "ok");
+    if (trip._cloudError) {
+      toast("已保存在本地（云端创建失败：" + trip._cloudError + "）", "warn");
+    } else {
+      toast(trip.cloud ? "旅行已创建并同步到云端，邀请码 " + trip.inviteCode : "旅行已创建，邀请码 " + trip.inviteCode, "ok");
+    }
     return;
   }
 
   if (type === "join") {
-    const res = joinTrip(fd.get("code"), {
+    const res = await joinTrip(fd.get("code"), {
       name: String(fd.get("name") || "").trim(),
       origin: String(fd.get("origin") || "").trim(),
       budget: fd.get("budget") ? Number(fd.get("budget")) : null
@@ -1481,10 +1564,7 @@ function boot() {
   const params = new URLSearchParams(location.search);
   const initial = params.get("view");
   const joinCode = (params.get("join") || "").trim().toUpperCase();
-  let invitedTrip = null;
   if (joinCode) {
-    invitedTrip = getState().trips.find((t) => t.inviteCode.toUpperCase() === joinCode) || null;
-    if (invitedTrip) setCurrentTrip(invitedTrip.id);
     setView("team");
   } else if (initial && VIEWS.some((v) => v.id === initial)) {
     setView(initial);
@@ -1492,17 +1572,41 @@ function boot() {
   render();
   subscribe(() => render());
 
+  const openJoin = (message) => {
+    if (!joinCode) return;
+    joinModal(joinCode);
+    toast(message || "邀请码已填好，确认昵称就能加入");
+  };
+
   if (joinCode) {
-    setTimeout(() => {
-      if (invitedTrip) {
-        joinModal(joinCode);
-        toast("邀请码已填好，确认昵称就能加入");
-      } else {
-        toast("邀请链接无效，或这趟旅行不在当前浏览器", "warn");
-      }
-    }, 420);
     try { history.replaceState(null, "", location.pathname + "?view=team"); } catch (err) { /* ignore */ }
   }
+
+  if (!cloud.enabled) {
+    setTimeout(() => openJoin(), 260);
+  } else {
+    initCloud()
+      .then(async () => {
+        setCloudUser(cloud.uid);
+        const trips = await fetchCloudTrips();
+        mergeCloudTrips(trips);
+        trips.forEach((t) => syncedHashes.set(t.id, tripHash(t)));
+        const invited = joinCode ? getState().trips.find((t) => t.inviteCode.toUpperCase() === joinCode) : null;
+        if (invited) setCurrentTrip(invited.id);
+        render();
+        openJoin();
+      })
+      .catch((error) => {
+        console.warn("云端初始化失败", error);
+        toast("云端未连接（" + cloudErrorMessage(error) + "），已进入本地模式", "warn");
+        render();
+        openJoin("当前为本地模式，邀请链接可能无法跨设备加入");
+      });
+  }
+
+  onCloudStatus(() => {
+    if (cloud.status === "online" || cloud.status === "error") render();
+  });
 
   document.addEventListener("click", onDocumentClick);
   document.addEventListener("submit", onDocumentSubmit);

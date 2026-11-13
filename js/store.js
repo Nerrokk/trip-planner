@@ -1,6 +1,7 @@
 /* 数据存储、计算与业务逻辑 */
 
 import { CITIES, CITY_MAP, STYLE_TAGS, EXPENSE_CATEGORY_MAP } from "./data.js";
+import { cloud, createCloudTrip, joinCloudTrip, cloudErrorMessage } from "./cloud.js";
 
 const STORAGE_KEY = "tongxing_trip_v1";
 const DAY_MS = 86400000;
@@ -161,6 +162,7 @@ function seedState() {
 /* ---------- 状态管理 ---------- */
 
 let state = load();
+let cloudUid = null;
 
 function load() {
   try {
@@ -205,6 +207,7 @@ export function currentTrip() {
 
 export function meId() {
   const trip = currentTrip();
+  if (trip.cloud && cloudUid && trip.members.some((m) => m.id === cloudUid)) return cloudUid;
   return state.meByTrip[trip.id] || trip.members[0]?.id;
 }
 
@@ -660,34 +663,45 @@ export function saveMember(memberId, payload) {
   emit();
 }
 
-export function joinTrip(code, payload) {
-  const target = state.trips.find((t) => t.inviteCode.toUpperCase() === String(code).trim().toUpperCase());
-  if (!target) return { ok: false, error: "没有找到这个邀请码，检查一下大小写？" };
-  if (target.members.some((m) => m.name === payload.name)) {
-    return { ok: false, error: "这个昵称已经在队伍里啦，换一个吧" };
+export function setCloudUser(uid) {
+  cloudUid = uid || null;
+  if (cloudUid) {
+    state.trips.forEach((t) => {
+      if (t.cloud && t.members.some((m) => m.id === cloudUid)) state.meByTrip[t.id] = cloudUid;
+    });
   }
-  const member = {
-    id: uid("m"),
-    name: payload.name,
-    color: MEMBER_COLORS[target.members.length % MEMBER_COLORS.length],
-    origin: payload.origin || "",
-    budget: Number(payload.budget) || null,
-    styles: payload.styles || [],
-    wishes: payload.wishes || [],
-    availability: payload.availability || "时间待定",
-    note: payload.note || "",
-    prefDone: Boolean(payload.styles && payload.styles.length),
-    role: "member"
-  };
-  target.members.push(member);
-  addActivity(target, member.name + " 通过邀请码加入了队伍", "team");
-  state.currentTripId = target.id;
-  state.meByTrip[target.id] = member.id;
-  emit();
-  return { ok: true, trip: target, member };
+  persist();
 }
 
-export function createTrip(payload) {
+export function mergeCloudTrips(trips) {
+  const cloudIds = new Set(trips.map((t) => t.id));
+  const locals = state.trips.filter((t) => !t.cloud && !cloudIds.has(t.id));
+  state.trips = [...trips, ...locals];
+  trips.forEach((t) => {
+    if (cloudUid && t.members.some((m) => m.id === cloudUid)) state.meByTrip[t.id] = cloudUid;
+  });
+  if (!state.trips.some((t) => t.id === state.currentTripId)) {
+    state.currentTripId = state.trips[0]?.id;
+  }
+  persist();
+}
+
+export function upsertCloudTrip(trip) {
+  const idx = state.trips.findIndex((t) => t.id === trip.id);
+  if (idx >= 0) state.trips[idx] = trip;
+  else state.trips.unshift(trip);
+  if (cloudUid && trip.members.some((m) => m.id === cloudUid)) state.meByTrip[trip.id] = cloudUid;
+  persist();
+}
+
+export function dropTripLocal(tripId) {
+  state.trips = state.trips.filter((t) => t.id !== tripId);
+  delete state.meByTrip[tripId];
+  if (state.currentTripId === tripId) state.currentTripId = state.trips[0]?.id;
+  persist();
+}
+
+function buildTrip(payload, members) {
   const meName = payload.name || "我";
   const trip = {
     id: uid("trip"),
@@ -698,28 +712,105 @@ export function createTrip(payload) {
     budgetPerPerson: Number(payload.budget) || 3000,
     inviteCode: genInviteCode(),
     createdAt: new Date().toISOString(),
-    members: [{
-      id: uid("m"),
-      name: meName,
-      color: MEMBER_COLORS[0],
-      origin: payload.origin || "",
-      budget: Number(payload.budget) || null,
-      styles: [],
-      wishes: [],
-      availability: "全程参与",
-      note: "",
-      prefDone: false,
-      role: "organizer"
-    }],
+    members,
     candidates: CITIES.map((c) => ({ cityId: c.id, votes: [] })),
     itinerary: {},
     expenses: [],
     activity: [{ id: uid("a"), text: meName + " 创建了这次毕业旅行", at: new Date().toISOString(), kind: "team" }]
   };
-  if (trip.destinationId) trip.itinerary = generateItinerary(trip, CITY_MAP[trip.destinationId], trip.members);
+  if (trip.destinationId) trip.itinerary = generateItinerary(trip, CITY_MAP[trip.destinationId], members);
+  return trip;
+}
+
+function newMember(name, payload, isOrganizer = false, id = null) {
+  return {
+    id: id || uid("m"),
+    name,
+    color: MEMBER_COLORS[0],
+    origin: payload.origin || "",
+    budget: Number(payload.budget) || null,
+    styles: payload.styles || [],
+    wishes: payload.wishes || [],
+    availability: payload.availability || (isOrganizer ? "全程参与" : "时间待定"),
+    note: payload.note || "",
+    prefDone: Boolean(payload.styles && payload.styles.length),
+    role: isOrganizer ? "organizer" : "member"
+  };
+}
+
+export async function joinTrip(code, payload) {
+  const normalized = String(code || "").trim().toUpperCase();
+  const name = String(payload.name || "").trim();
+  if (!name) return { ok: false, error: "先填一个昵称" };
+
+  if (cloud.enabled && cloud.status === "online" && cloudUid) {
+    const colorIndex = [...cloudUid].reduce((sum, ch) => sum + ch.charCodeAt(0), 0) % MEMBER_COLORS.length;
+    const cloudMember = {
+      ...newMember(name, payload, false, cloudUid),
+      color: MEMBER_COLORS[colorIndex]
+    };
+    try {
+      const serverTrip = await joinCloudTrip(normalized, cloudMember);
+      upsertCloudTrip(serverTrip);
+      state.currentTripId = serverTrip.id;
+      state.meByTrip[serverTrip.id] = cloudUid;
+      addActivity(serverTrip, name + " 通过邀请链接加入了队伍", "team");
+      emit();
+      return {
+        ok: true,
+        trip: serverTrip,
+        member: serverTrip.members.find((m) => m.id === cloudUid) || cloudMember
+      };
+    } catch (error) {
+      const msg = cloudErrorMessage(error);
+      if (!msg.includes("邀请码不存在")) return { ok: false, error: msg };
+      // 云端没有这个邀请码，继续尝试本地演示队伍
+    }
+  }
+
+  const target = state.trips.find((t) => t.inviteCode.toUpperCase() === normalized);
+  if (!target) return { ok: false, error: "没有找到这个邀请码，检查一下大小写？" };
+  if (target.members.some((m) => m.name === name)) {
+    return { ok: false, error: "这个昵称已经在队伍里啦，换一个吧" };
+  }
+  const member = newMember(name, payload, false, null);
+  member.color = MEMBER_COLORS[target.members.length % MEMBER_COLORS.length];
+  target.members.push(member);
+  addActivity(target, member.name + " 通过邀请码加入了队伍", "team");
+  state.currentTripId = target.id;
+  state.meByTrip[target.id] = member.id;
+  emit();
+  return { ok: true, trip: target, member };
+}
+
+export async function createTrip(payload) {
+  const meName = payload.name || "我";
+  const meMember = newMember(meName, payload, true, cloudUid || null);
+
+  if (cloud.enabled && cloud.status === "online" && cloudUid) {
+    const draft = buildTrip(payload, []);
+    try {
+      const serverTrip = await createCloudTrip(draft, meMember);
+      state.trips.unshift(serverTrip);
+      state.currentTripId = serverTrip.id;
+      state.meByTrip[serverTrip.id] = cloudUid;
+      emit();
+      return serverTrip;
+    } catch (error) {
+      const localTrip = buildTrip(payload, [meMember]);
+      localTrip._cloudError = cloudErrorMessage(error);
+      state.trips.unshift(localTrip);
+      state.currentTripId = localTrip.id;
+      state.meByTrip[localTrip.id] = meMember.id;
+      emit();
+      return localTrip;
+    }
+  }
+
+  const trip = buildTrip(payload, [meMember]);
   state.trips.unshift(trip);
   state.currentTripId = trip.id;
-  state.meByTrip[trip.id] = trip.members[0].id;
+  state.meByTrip[trip.id] = meMember.id;
   emit();
   return trip;
 }
