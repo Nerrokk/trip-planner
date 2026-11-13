@@ -15,6 +15,7 @@ import {
   removeExpense, updateExpense, removeMember, toggleSettled,
   saveMember, joinTrip, createTrip, switchMe, resetDemo,
   updateTripSettings, parseISO, scoreCityForMember,
+  decideDestination, reopenDestination, confirmItinerary, isOrganizer,
   setCloudUser, mergeCloudTrips, upsertCloudTrip, dropTripLocal
 } from "./store.js";
 import {
@@ -120,6 +121,7 @@ function avatarStack(members, max = 5, size = "") {
 
 function toast(msg, type = "ok") {
   const root = $("#toastRoot");
+  while (root.children.length >= 2) root.firstElementChild.remove();
   const el = document.createElement("div");
   el.className = "toast " + type;
   el.innerHTML = (type === "ok" ? icon("i-check") : "") + `<span>${esc(msg)}</span>`;
@@ -248,20 +250,29 @@ function pendingPrefs(trip) {
   return trip.members.filter((m) => !m.prefDone);
 }
 
+function viewLabel(view, trip) {
+  if (view === "destinations") return trip.destinationStatus === "decided" ? "目的地攻略" : "选目的地";
+  const meta = VIEWS.find((v) => v.id === view);
+  return meta ? meta.label : "总览";
+}
+
 function renderNav(trip) {
   const view = currentView();
   const pending = pendingPrefs(trip).length;
   const html = VIEWS.map((v) => {
     const badge = v.id === "team" && pending ? `<span class="nav-badge">${pending}</span>` : "";
     return `<button class="nav-item ${view === v.id ? "active" : ""}" data-view="${v.id}" type="button">
-      ${icon(v.icon)}<span>${v.label}</span>${badge}
+      ${icon(v.icon)}<span>${viewLabel(v.id, trip)}</span>${badge}
     </button>`;
   }).join("");
-  $("#nav").innerHTML = html;
-  $("#tabbar").innerHTML = VIEWS.map((v) => `
+  const navEl = $("#nav");
+  if (navEl.innerHTML !== html) navEl.innerHTML = html;
+  const tabHtml = VIEWS.map((v) => `
     <button class="tab-item ${view === v.id ? "active" : ""}" data-view="${v.id}" type="button">
-      ${icon(v.icon)}<span>${v.label}</span>
+      ${icon(v.icon)}<span>${viewLabel(v.id, trip)}</span>
     </button>`).join("");
+  const tabEl = $("#tabbar");
+  if (tabEl.innerHTML !== tabHtml) tabEl.innerHTML = tabHtml;
 }
 
 function renderTripSwitcher(trip) {
@@ -295,11 +306,10 @@ function renderMeChip() {
 function renderTopbar(trip) {
   const city = trip.destinationId ? cityOf(trip) : null;
   const cd = countdown(trip);
-  const viewMeta = VIEWS.find((v) => v.id === currentView());
-  $("#topbar").innerHTML = `
+  const topbarHtml = `
     <div class="topbar-left">
-      <div class="topbar-title">${viewMeta ? viewMeta.label : "总览"}</div>
-      <div class="topbar-sub">${esc(trip.name)} · ${rangeText(trip)}</div>
+      <div class="topbar-title">${viewLabel(currentView(), trip)}</div>
+      <button class="topbar-sub topbar-trip-btn" data-action="open-trip-menu" type="button" title="切换旅行"><span class="trip-btn-text">${esc(trip.name)} · ${rangeText(trip)}</span>${icon("i-chevron")}</button>
     </div>
     <div class="topbar-meta">
       <span class="meta-pill">${icon("i-pin")}${city ? esc(city.name) : "目的地待定"}</span>
@@ -312,6 +322,8 @@ function renderTopbar(trip) {
       <button class="btn ghost hide-sm" data-action="open-join" type="button">${icon("i-user-plus")} 加入</button>
       <button class="btn primary" data-action="open-create" type="button">${icon("i-plus")} 新建</button>
     </div>`;
+  const topbarEl = $("#topbar");
+  if (topbarEl.innerHTML !== topbarHtml) topbarEl.innerHTML = topbarHtml;
 }
 
 function render(trip) {
@@ -336,7 +348,7 @@ function render(trip) {
 function renderView(trip) {
   switch (currentView()) {
     case "team": return viewTeam(trip);
-    case "destinations": return viewDestinations(trip);
+    case "destinations": return trip.destinationStatus === "decided" ? viewDestinationGuide(trip) : viewDestinations(trip);
     case "itinerary": return viewItinerary(trip);
     case "expenses": return viewExpenses(trip);
     default: return viewOverview(trip);
@@ -344,6 +356,59 @@ function renderView(trip) {
 }
 
 /* ---------- 总览 ---------- */
+
+function nextStepInfo(trip) {
+  const pending = pendingPrefs(trip);
+  const itin = itineraryStats(trip);
+  const transfers = settlementPlan(trip);
+  const settledSet = new Set(trip.settledKeys || []);
+  const settledCount = transfers.filter((t) => settledSet.has(t.key)).length;
+
+  if (!me()?.prefDone) {
+    return { eyebrow: "下一步", title: "先花 1 分钟填偏好", sub: "你的预算、风格和心愿会直接影响目的地推荐和行程安排。", label: "填我的偏好", action: "open-pref" };
+  }
+  if (trip.destinationStatus !== "decided") {
+    if (pending.length) {
+      return { eyebrow: "下一步", title: `还有 ${pending.length} 位队友没填偏好`, sub: "把邀请链接发到群里，人齐了目的地和行程才更准。", label: "复制邀请链接", action: "copy-invite-link" };
+    }
+    return { eyebrow: "下一步", title: "目的地还没定", sub: "看看大家的投票和匹配度，组织者确认后锁定。", label: "去选目的地", view: "destinations" };
+  }
+  if (!trip.itineraryConfirmed) {
+    if (!itin.items) {
+      return isOrganizer(trip)
+        ? { eyebrow: "下一步", title: "目的地定了，开始排行程", sub: "让 AI 生成一版草稿，或手动加第一项。", label: "去排行程", view: "itinerary" }
+        : { eyebrow: "下一步", title: "等组织者排出第一版", sub: "你可以先去行程页手动加一项，或者等组织者生成草稿。", label: "去行程页", view: "itinerary" };
+    }
+    return isOrganizer(trip)
+      ? { eyebrow: "下一步", title: "行程草稿已生成，等你们确认", sub: `${itin.items} 项安排，确认后队友就知道最终版。`, label: "查看并确认", view: "itinerary" }
+      : { eyebrow: "下一步", title: "行程草稿已生成，等组织者确认", sub: `${itin.items} 项安排，确认后就是最终版。`, label: "查看行程", view: "itinerary" };
+  }
+  if (!trip.expenses.length) {
+    return { eyebrow: "下一步", title: "还没有账目", sub: "第一笔可以从住宿或车票开始，之后自动算出谁该给谁钱。", label: "记第一笔", action: "open-expense" };
+  }
+  if (transfers.length && settledCount < transfers.length) {
+    return { eyebrow: "下一步", title: `还有 ${transfers.length - settledCount} 笔转账`, sub: "按最少转账次数算好的方案，转完点一下标记。", label: "去结算", view: "expenses" };
+  }
+  if (pending.length) {
+    return { eyebrow: "下一步", title: `还有 ${pending.length} 位队友没填偏好`, sub: "行程和账目都齐了，可以提醒他们补上偏好留个纪念。", label: "复制邀请链接", action: "copy-invite-link" };
+  }
+  return { eyebrow: "下一步", title: "都安排好了，准备出发", sub: "把邀请链接再发一次，确认每个人都知道最终行程。", label: "复制邀请链接", action: "copy-invite-link" };
+}
+
+function currentStepView(trip) {
+  const pending = pendingPrefs(trip).length;
+  const itin = itineraryStats(trip);
+  const transfers = settlementPlan(trip);
+  const settledSet = new Set(trip.settledKeys || []);
+  const settledCount = transfers.filter((t) => settledSet.has(t.key)).length;
+
+  if (!me()?.prefDone) return "team";
+  if (trip.destinationStatus !== "decided") return pending ? "team" : "destinations";
+  if (!trip.itineraryConfirmed) return "itinerary";
+  if (!trip.expenses.length) return "expenses";
+  if (transfers.length && settledCount < transfers.length) return "expenses";
+  return pending ? "team" : "";
+}
 
 function viewOverview(trip) {
   const city = trip.destinationId ? cityOf(trip) : null;
@@ -355,30 +420,38 @@ function viewOverview(trip) {
   const stats = expenseStats(trip);
   const perPerson = trip.members.length ? stats.total / trip.members.length : 0;
   const itin = itineraryStats(trip);
-  const budgetUse = trip.budgetPerPerson ? Math.round(((perPerson + itin.cost) / trip.budgetPerPerson) * 100) : 0;
+  const budget = trip.budgetPerPerson || 0;
+  const budgetActualPct = budget ? Math.round((perPerson / budget) * 100) : 0;
   const topVoters = top.voters;
   const day1 = (trip.itinerary[1] || []).slice(0, 3);
   const tags = consensusTags(trip).slice(0, 8);
   const br = budgetRange(trip);
   const uniqueVoters = new Set(trip.candidates.flatMap((c) => c.votes));
+  const votedCount = uniqueVoters.size;
   const transfers = settlementPlan(trip);
   const settledSet = new Set(trip.settledKeys || []);
   const settledCount = transfers.filter((t) => settledSet.has(t.key)).length;
+  const destinationDecided = trip.destinationStatus === "decided";
+  const next = nextStepInfo(trip);
+  const heroCta = !city
+    ? { view: "destinations", label: "去选目的地" }
+    : itin.items
+      ? { view: "itinerary", label: "看行程" }
+      : { view: "itinerary", label: isOrganizer(trip) ? "开始排行程" : "看行程" };
+  const currentStep = currentStepView(trip);
   const steps = [
     { title: "收齐偏好", desc: `${prefs.length}/${trip.members.length} 人已填`, done: prefs.length === trip.members.length, view: "team" },
-    { title: "目的地投票", desc: `${uniqueVoters.size}/${trip.members.length} 人已投`, done: uniqueVoters.size >= trip.members.length, view: "destinations" },
-    { title: "确定目的地", desc: city ? city.name : "等待定案", done: !!trip.destinationId, view: "destinations" },
-    { title: "行程定稿", desc: itin.items ? `${itin.items} 项安排` : "待生成", done: itin.items > 0, view: "itinerary" },
-    { title: "费用结清", desc: transfers.length ? `${settledCount}/${transfers.length} 笔已转账` : "账目已平", done: transfers.length === 0 || settledCount === transfers.length, view: "expenses" }
+    { title: destinationDecided ? "目的地已定" : "一起定目的地", desc: destinationDecided ? (city ? city.name : "已确认") : `${votedCount}/${trip.members.length} 人已投票`, done: destinationDecided, view: "destinations" },
+    { title: "确认行程", desc: itin.items ? (trip.itineraryConfirmed ? `${itin.items} 项 · 已确认` : `${itin.items} 项 · 待确认`) : "待生成", done: Boolean(trip.itineraryConfirmed && itin.items), view: "itinerary" },
+    { title: "费用结清", desc: trip.expenses.length ? (transfers.length ? `${settledCount}/${transfers.length} 笔已转账` : "账目已平") : "还没有账目", done: trip.expenses.length > 0 && (transfers.length === 0 || settledCount === transfers.length), view: "expenses" }
   ];
-  const nextIdx = steps.findIndex((s) => !s.done);
 
   return `
     <section class="hero">
       <div class="hero-art">${city ? coverArt(city) : coverArt({ palette: ["#E9B44C", "#8D5B4C"] }, "_hero")}</div>
       <div class="hero-inner">
         <div class="hero-main">
-          <div class="hero-eyebrow">${icon("i-spark")} 毕业旅行 · 拼团计划</div>
+          <div class="hero-eyebrow">${icon("i-spark")} 毕业旅行 · 拼团计划${trip.demo ? `<span class="demo-pill">示例旅行</span>` : ""}</div>
           <h1>${esc(trip.name)}</h1>
           <div class="hero-meta">
             <span>${icon("i-pin")}${city ? esc(city.name) + " · " + esc(city.region) : "目的地还没定"}</span>
@@ -388,7 +461,7 @@ function viewOverview(trip) {
             ${avatarStack(trip.members, 6)}
             <span class="hero-people">${trip.members.length} 人已组队${pending ? ` · ${pending} 人待填偏好` : " · 偏好已齐"}</span>
             <div class="hero-btns">
-              <button class="btn light" data-view="itinerary" type="button">看行程 ${icon("i-arrow")}</button>
+              <button class="btn light" data-view="${heroCta.view}" type="button">${heroCta.label} ${icon("i-arrow")}</button>
               <button class="btn glass" data-action="copy-invite" type="button">${icon("i-copy")} 邀请码 ${trip.inviteCode}</button>
             </div>
           </div>
@@ -404,6 +477,19 @@ function viewOverview(trip) {
       </div>
     </section>
 
+    ${trip.demo ? `<div class="demo-strip"><span>${icon("i-spark")} 这是示例旅行，所有数据都可以随意体验。</span><button class="btn ghost sm" data-action="open-create" type="button">创建我的旅行</button></div>` : ""}
+
+    <section class="next-action">
+      <div class="next-action-copy">
+        <div class="eyebrow">${next.eyebrow}</div>
+        <h3>${esc(next.title)}</h3>
+        <p>${esc(next.sub)}</p>
+      </div>
+      ${next.view
+        ? `<button class="btn primary" data-view="${next.view}" type="button">${esc(next.label)} ${icon("i-arrow")}</button>`
+        : `<button class="btn primary" data-action="${next.action}" type="button">${esc(next.label)} ${icon("i-arrow")}</button>`}
+    </section>
+
     <div class="stat-grid">
       <div class="stat-card">
         <div class="stat-top"><span>队伍成色</span><span class="stat-tag">${prefs.length}/${trip.members.length}</span></div>
@@ -412,26 +498,26 @@ function viewOverview(trip) {
         <p>${pending ? "还差 " + pending + " 人，去提醒一下 TA" : "全员到齐，可以定案了"}</p>
       </div>
       <div class="stat-card">
-        <div class="stat-top"><span>预算使用</span><span class="stat-tag">${money(perPerson + itin.cost)} / 人</span></div>
-        <div class="stat-value">${budgetUse}<small>%</small></div>
-        <div class="mini-bar ${budgetUse > 100 ? "warn" : ""}"><i style="width:${Math.min(100, budgetUse)}%"></i></div>
-        <p>已付 ${money(perPerson)} · 行程预计 ${money(itin.cost)}</p>
+        <div class="stat-top"><span>预算使用</span><span class="stat-tag">已记账 ${money(perPerson)} / 人</span></div>
+        <div class="stat-value">${budgetActualPct}<small>%</small></div>
+        <div class="mini-bar ${budgetActualPct > 100 ? "warn" : ""}"><i style="width:${Math.min(100, budgetActualPct)}%"></i></div>
+        <p>行程预计 ${money(itin.cost)} / 人 · 预算 ${money(budget)}</p>
       </div>
       <div class="stat-card">
-        <div class="stat-top"><span>目的地共识</span><span class="stat-tag">${topVoters.length} 票</span></div>
-        <div class="stat-value">${esc(top.city.name)}<small> ${top.score} 分</small></div>
-        <div class="mini-bar teal"><i style="width:${top.score}%"></i></div>
-        <p>${trip.candidates.filter((c) => c.votes.length).length} 个候选 · ${new Set(trip.candidates.flatMap((c) => c.votes)).size} 人参与过投票</p>
+        <div class="stat-top"><span>目的地</span><span class="stat-tag">${destinationDecided ? "已确认" : votedCount + " 人投票"}</span></div>
+        <div class="stat-value">${destinationDecided && city ? esc(city.name) : "待定"}${destinationDecided ? "" : `<small> ${votedCount}/${trip.members.length}</small>`}</div>
+        <div class="mini-bar teal"><i style="width:${destinationDecided ? 100 : (trip.members.length ? (votedCount / trip.members.length) * 100 : 0)}%"></i></div>
+        <p>${destinationDecided ? esc(trip.destinationDecidedBy || "组织者") + " 确认" + (votedCount ? " · " + votedCount + " 人投过票" : "") : "组织者确认后锁定"}</p>
       </div>
     </div>
 
     <section class="next-steps">
       <div class="next-head">
         <span class="next-label">行动清单</span>
-        <p>${steps.filter((s) => s.done).length}/5 已完成</p>
+        <p>${steps.filter((s) => s.done).length}/4 已完成</p>
       </div>
       <div class="step-track">
-        ${steps.map((s, i) => `<button class="step ${s.done ? "done" : ""} ${i === nextIdx ? "current" : ""}" data-view="${s.view}" type="button">
+        ${steps.map((s, i) => `<button class="step ${s.done ? "done" : ""} ${s.view === currentStep ? "current" : ""}" data-view="${s.view}" type="button">
           <span class="step-dot">${s.done ? icon("i-check") : i + 1}</span>
           <span class="step-text"><strong>${s.title}</strong><small>${s.desc}</small></span>
         </button>`).join("")}
@@ -439,10 +525,49 @@ function viewOverview(trip) {
     </section>
 
     <div class="overview-grid">
+      ${destinationDecided && city ? `
       <section class="panel recommend">
         <div class="panel-head">
           <div>
-            <div class="eyebrow">${icon("i-spark")} AI 共识推荐</div>
+            <div class="eyebrow">${icon("i-pin")} 目的地已定</div>
+            <h3>${esc(city.name)} <span class="score-pill" style="--tone:#2A9D8F">已确认</span></h3>
+          </div>
+          <button class="link-btn" data-view="destinations" type="button">目的地攻略 ${icon("i-arrow")}</button>
+        </div>
+        <p class="panel-sub">${esc(city.tagline)}</p>
+        <ul class="reason-list">
+          <li>${icon("i-check")}${esc(trip.destinationDecidedBy || "组织者")} 已确认，${rangeText(trip)} 出发</li>
+          <li>${icon("i-check")}${trip.itineraryConfirmed ? "行程已确认，" + itin.items + " 项安排" : itin.items ? "行程草稿待确认，" + itin.items + " 项安排" : isOrganizer(trip) ? "还没有行程，去生成第一版" : "还没有行程，等组织者生成第一版"}</li>
+          <li>${icon("i-check")}${votedCount ? votedCount + " 人参与过投票" : "创建时直接确定"} · 人均预算 ${money(budget)}</li>
+        </ul>
+        <div class="recommend-foot">
+          <div class="vote-inline">${avatarStack(trip.members, 5, "sm")}<span>${trip.members.length} 人组队</span></div>
+          <div class="row-btns">
+            <button class="btn ghost sm" data-view="destinations" type="button">查看攻略</button>
+            <button class="btn primary sm" data-view="itinerary" type="button">看行程</button>
+          </div>
+        </div>
+      </section>
+      ` : !prefs.length ? `
+      <section class="panel recommend">
+        <div class="panel-head">
+          <div><div class="eyebrow">${icon("i-spark")} 目的地共识</div><h3>先收齐偏好，再推荐</h3></div>
+          <button class="link-btn" data-view="destinations" type="button">看候选 ${icon("i-arrow")}</button>
+        </div>
+        <p class="panel-sub">现在还差 ${pending} 人填偏好。填完后会按预算、风格、心愿和季节计算匹配度。</p>
+        <div class="recommend-foot">
+          <div class="vote-inline"><span>${votedCount} 人投过票</span></div>
+          <div class="row-btns">
+            <button class="btn ghost sm" data-action="open-pref" type="button">填我的偏好</button>
+            <button class="btn primary sm" data-view="destinations" type="button">看候选</button>
+          </div>
+        </div>
+      </section>
+      ` : `
+      <section class="panel recommend">
+        <div class="panel-head">
+          <div>
+            <div class="eyebrow">${icon("i-spark")} AI 推荐</div>
             <h3>${esc(top.city.name)} <span class="score-pill" style="--tone:${scoreTone(top.score)}">匹配 ${top.score}</span></h3>
           </div>
           <button class="link-btn" data-view="destinations" type="button">全部候选 ${icon("i-arrow")}</button>
@@ -453,10 +578,13 @@ function viewOverview(trip) {
           <div class="vote-inline">${avatarStack(topVoters, 5, "sm")}<span>${topVoters.length} 人投票</span></div>
           <div class="row-btns">
             <button class="btn ghost sm" data-action="vote-city" data-city="${top.city.id}" type="button">${top.votedByMe ? "取消投票" : "投它一票"}</button>
-            <button class="btn primary sm" data-action="set-dest" data-city="${top.city.id}" type="button">定为目的地</button>
+            ${isOrganizer(trip)
+              ? `<button class="btn primary sm" data-action="set-dest" data-city="${top.city.id}" type="button">确认为目的地</button>`
+              : `<span class="muted small">等组织者确认</span>`}
           </div>
         </div>
       </section>
+      `}
 
       <section class="panel">
         <div class="panel-head">
@@ -468,7 +596,7 @@ function viewOverview(trip) {
             <span class="mini-time">${esc(i.time)}</span>
             <span class="mini-dot" style="background:${TYPE_COLORS[i.type] || "#E4572E"}"></span>
             <div><strong>${esc(i.title)}</strong><small>${esc(i.place || "自由活动")}${i.cost ? " · " + money(i.cost) + "/人" : ""}</small></div>
-          </div>`).join("")}</div>` : `<div class="empty sm"><p>还没有行程，去「目的地」定一个方向，再用 AI 一键生成。</p><button class="btn ghost sm" data-view="destinations" type="button">去选目的地</button></div>`}
+          </div>`).join("")}</div>` : `<div class="empty sm"><p>${city ? (isOrganizer(trip) ? "还没有行程，去生成第一版草稿，或手动加一项。" : "还没有行程，等组织者生成第一版，或你先手动加一项。") : "还没有行程，先定目的地，再开始排。"}</p><button class="btn ghost sm" data-view="${city ? "itinerary" : "destinations"}" type="button">${city ? "去行程页" : "去选目的地"}</button></div>`}
       </section>
 
       <section class="panel">
@@ -602,12 +730,14 @@ function viewTeam(trip) {
 function cityCard(insight, trip) {
   const { city, score, voters, votedByMe, reasons } = insight;
   const isDest = trip.destinationId === city.id;
+  const hasScore = score != null;
+  const canManage = isOrganizer(trip);
   return `
     <article class="city-card ${isDest ? "is-dest" : ""}">
       <div class="city-cover">
         ${coverArt(city, "_card_" + city.id)}
         ${isDest ? `<span class="dest-badge">${icon("i-pin")} 当前目的地</span>` : ""}
-        <div class="score-ring" style="--p:${score};--tone:${scoreTone(score)}"><span>${score}</span><small>匹配</small></div>
+        <div class="score-ring ${hasScore ? "" : "neutral"}" style="--p:${hasScore ? score : 0};--tone:${hasScore ? scoreTone(score) : "#B9AB9A"}"><span>${hasScore ? score : "—"}</span><small>${hasScore ? "匹配" : "待评估"}</small></div>
       </div>
       <div class="city-body">
         <div class="city-head">
@@ -623,8 +753,8 @@ function cityCard(insight, trip) {
         <div class="city-foot">
           <div class="vote-inline">${voters.length ? avatarStack(voters, 4, "xs") : `<span class="muted small">还没有人投票</span>`}<span>${voters.length} 票</span></div>
           <div class="row-btns">
-            <button class="btn tiny ${votedByMe ? "voted" : "ghost"}" data-action="vote-city" data-city="${city.id}" type="button">${votedByMe ? "已投票" : "投票"}</button>
-            <button class="btn tiny ${isDest ? "ghost" : "primary"}" data-action="set-dest" data-city="${city.id}" type="button" ${isDest ? "disabled" : ""}>${isDest ? "已定" : "定它"}</button>
+            <button class="btn tiny ${votedByMe ? "voted" : "ghost"}" data-action="vote-city" data-city="${city.id}" type="button" ${isDest ? "disabled" : ""}>${votedByMe ? "已投票" : "投票"}</button>
+            ${canManage ? `<button class="btn tiny ${isDest ? "ghost" : "primary"}" data-action="set-dest" data-city="${city.id}" type="button" ${isDest ? "disabled" : ""}>${isDest ? "已定" : "设为目的地"}</button>` : ""}
           </div>
         </div>
       </div>
@@ -635,37 +765,59 @@ function viewDestinations(trip) {
   const all = rankedCities(trip);
   const list = destFilter === "all" ? all : all.filter((i) => i.city.tags.includes(destFilter));
   const top = all[0];
+  const prefs = trip.members.filter((m) => m.prefDone);
   const votedCount = new Set(trip.candidates.flatMap((c) => c.votes)).size;
+  const canManage = isOrganizer(trip);
+  const hasPrefs = prefs.length > 0;
+  const topVoters = top.voters;
+
   return `
     <div class="page-head">
       <div>
         <div class="eyebrow">${icon("i-compass")} 目的地共识</div>
-        <h2>不用说服所有人，让数据来说话</h2>
-        <p>${trip.candidates.filter((c) => c.votes.length).length} 个候选 · ${votedCount}/${trip.members.length} 人已投票 · 匹配度综合预算、风格、心愿与季节</p>
+        <h2>一起决定，去哪儿都行</h2>
+        <p>${CITIES.length} 个候选城市 · ${votedCount}/${trip.members.length} 人已投票 · ${prefs.length}/${trip.members.length} 人已填偏好</p>
       </div>
       <div class="page-actions">
         <button class="btn ghost" data-action="open-pref" type="button">改我的偏好</button>
       </div>
     </div>
 
-    <section class="ai-banner">
-      <div class="ai-glow"></div>
-      <div class="ai-content">
-        <div class="ai-label">${icon("i-spark")} AI 共识推荐</div>
-        <h2>${esc(top.city.name)}<span class="ai-score">${top.score}<small> 匹配度</small></span></h2>
-        <p>${esc(top.city.tagline)}</p>
-        <ul class="reason-list light">${top.reasons.map((r) => `<li>${icon("i-check")}${esc(r)}</li>`).join("")}</ul>
-        <div class="ai-actions">
-          <button class="btn light" data-action="set-dest" data-city="${top.city.id}" type="button">把 ${esc(top.city.name)} 定为目的地</button>
-          <div class="vote-inline light">${avatarStack(top.voters, 5, "sm")}<span>${top.voters.length} 人已投票</span></div>
+    ${hasPrefs ? `
+      <section class="ai-banner">
+        <div class="ai-glow"></div>
+        <div class="ai-content">
+          <div class="ai-label">${icon("i-spark")} 基于 ${prefs.length} 位成员的偏好</div>
+          <h2>${esc(top.city.name)}<span class="ai-score">${top.score}<small> 匹配度</small></span></h2>
+          <p>${esc(top.city.tagline)}</p>
+          <ul class="reason-list light">${top.reasons.slice(0, 3).map((r) => `<li>${icon("i-check")}${esc(r)}</li>`).join("")}</ul>
+          <div class="ai-actions">
+            ${canManage
+              ? `<button class="btn light" data-action="set-dest" data-city="${top.city.id}" type="button">确认为目的地</button>`
+              : `<button class="btn light" data-action="vote-city" data-city="${top.city.id}" type="button">${top.votedByMe ? "已投票" : "投它一票"}</button>`}
+            <div class="vote-inline light">${avatarStack(topVoters, 5, "sm")}<span>${topVoters.length} 人已投票</span></div>
+          </div>
+          ${canManage
+            ? `<p class="ai-note">确认后锁定，原行程会清空并等待重新生成。</p>`
+            : `<p class="ai-note">投票是参考，最终由组织者确认后锁定。</p>`}
         </div>
-      </div>
-      <div class="ai-stamp">
-        <span>共识度</span>
-        <strong>${Math.min(99, Math.round((top.score + (top.voters.length / Math.max(1, trip.members.length)) * 100) / 2))}%</strong>
-        <span>${top.voters.length}/${trip.members.length} 人</span>
-      </div>
-    </section>
+        <div class="ai-stamp">
+          <span>已投票</span>
+          <strong>${votedCount}/${trip.members.length}</strong>
+          <span>${canManage ? "确认后锁定" : "等组织者"}</span>
+        </div>
+      </section>
+    ` : `
+      <section class="panel collect-banner">
+        <div class="eyebrow">还差一步</div>
+        <h3>先收齐大家的偏好</h3>
+        <p>预算、风格和心愿填完后，匹配度才有参考价值。现在 ${prefs.length}/${trip.members.length} 人填了偏好，${votedCount}/${trip.members.length} 人投过票。</p>
+        <div class="row-btns">
+          <button class="btn primary sm" data-action="open-pref" type="button">填我的偏好</button>
+          <button class="btn ghost sm" data-action="copy-invite-link" type="button">邀请队友</button>
+        </div>
+      </section>
+    `}
 
     <div class="filter-row">
       <span class="filter-label">${icon("i-filter")} 按风格筛选</span>
@@ -675,6 +827,72 @@ function viewDestinations(trip) {
 
     <div class="city-grid">
       ${list.length ? list.map((ins) => cityCard(ins, trip)).join("") : `<div class="empty"><p>没有符合「${esc(destFilter)}」的目的地，试试别的风格。</p></div>`}
+    </div>
+  `;
+}
+
+function viewDestinationGuide(trip) {
+  const city = cityOf(trip);
+  const prefs = trip.members.filter((m) => m.prefDone);
+  const members = trip.members.length;
+  const votedCount = new Set(trip.candidates.flatMap((c) => c.votes)).size;
+  const canManage = isOrganizer(trip);
+  const itin = itineraryStats(trip);
+  const month = parseISO(trip.startDate).getMonth() + 1;
+  const inSeason = city.bestMonths.includes(month);
+  const confirmed = trip.itineraryConfirmed && itin.items > 0;
+  const other = rankedCities(trip).filter((x) => x.city.id !== city.id && x.voters.length).slice(0, 3);
+
+  return `
+    <div class="page-head">
+      <div>
+        <div class="eyebrow">${icon("i-pin")} 目的地已定</div>
+        <h2>${esc(city.name)} · ${esc(city.tagline)}</h2>
+        <p>${esc(trip.destinationDecidedBy || "组织者")} 确认 · ${rangeText(trip)} · ${trip.days} 天 · ${prefs.length}/${members} 人已填偏好</p>
+      </div>
+      <div class="page-actions">
+        <button class="btn primary" data-view="itinerary" type="button">${icon("i-route")} ${itin.items ? "查看行程" : canManage ? "去生成行程" : "去行程页"}</button>
+        ${canManage ? `<button class="btn ghost" data-action="reopen-destination" type="button">重新讨论</button>` : ""}
+      </div>
+    </div>
+
+    <section class="dest-guide">
+      <div class="dest-guide-art">${coverArt(city, "_guide")}</div>
+      <div class="dest-guide-body">
+        <div class="tag-cloud tight">${city.tags.map((t) => `<span class="tag-pill sm">${esc(t)}</span>`).join("")}</div>
+        <h3>${esc(city.tagline)}</h3>
+        <div class="city-facts">
+          <span>${icon("i-wallet")} 人均约 ${money(city.avgCost)}</span>
+          <span>${icon("i-calendar")} 最佳 ${city.bestMonths[0]}—${city.bestMonths[city.bestMonths.length - 1]} 月</span>
+          <span>${icon("i-clock")} ${trip.days} 天</span>
+        </div>
+        <p class="panel-sub">${inSeason ? month + " 月正值最佳旅行季，天气和价格都相对友好。" : month + " 月不在最佳季节，出发前记得看天气和价格。"}</p>
+      </div>
+    </section>
+
+    <div class="stat-grid">
+      <div class="stat-card"><div class="stat-top"><span>人均预估</span></div><div class="stat-value">${money(city.avgCost)}</div><p>不含往返大交通</p></div>
+      <div class="stat-card"><div class="stat-top"><span>投票参与</span></div><div class="stat-value">${votedCount}<small> / ${members} 人</small></div><p>${trip.destinationMode === "known" ? "创建时已确定目的地" : "组织者确认后锁定"}</p></div>
+      <div class="stat-card"><div class="stat-top"><span>行程状态</span></div><div class="stat-value">${confirmed ? "已确认" : itin.items ? "待确认" : "待生成"}</div><p>${itin.items} 项安排 · 预计 ${money(itin.cost)}/人</p></div>
+    </div>
+
+    <div class="overview-grid">
+      <section class="panel">
+        <div class="panel-head"><div><div class="eyebrow">出发前</div><h3>接下来做什么</h3></div></div>
+        <ul class="tip-list">
+          <li>${prefs.length < members ? `还有 ${members - prefs.length} 人没填偏好，去催一催` : "偏好已收齐，可以按大家的口味排行程"}</li>
+          <li>${confirmed ? "行程已确认，出发前再对一遍时间" : itin.items ? "行程还是草稿，确认后队友才知道最终版" : canManage ? "还没有行程，先让 AI 生成一版草稿" : "还没有行程，等组织者生成第一版"}</li>
+          <li>${trip.expenses.length ? "已记 " + trip.expenses.length + " 笔账，出发前把预算再对一遍" : "还没有账目，第一笔可以从住宿或车票开始"}</li>
+        </ul>
+        <div class="row-btns">
+          <button class="btn primary sm" data-view="itinerary" type="button">去行程页</button>
+          <button class="btn ghost sm" data-action="open-expense" type="button">记一笔</button>
+        </div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><div><div class="eyebrow">投票回顾</div><h3>大家还想去</h3></div></div>
+        ${other.length ? other.map((x) => `<div class="guide-other"><span>${esc(x.city.name)}</span><small>${x.voters.length} 票 · 人均约 ${money(x.city.avgCost)}</small></div>`).join("") : `<p class="panel-sub">没有其他城市获得投票。</p>`}
+      </section>
     </div>
   `;
 }
@@ -689,6 +907,24 @@ function viewItinerary(trip) {
   const perPersonBudget = trip.budgetPerPerson || 0;
   const pct = perPersonBudget ? Math.min(100, Math.round((itin.cost / perPersonBudget) * 100)) : 0;
   const voterIds = new Set(dayItems.flatMap((i) => i.votes || []));
+  const canManage = isOrganizer(trip);
+  const hasItems = itin.items > 0;
+  const confirmed = Boolean(trip.itineraryConfirmed && hasItems);
+
+  const actions = [];
+  if (!city) {
+    actions.push(`<button class="btn primary" data-view="destinations" type="button">${icon("i-pin")} 先去选目的地</button>`);
+  } else if (!hasItems) {
+    if (canManage) actions.push(`<button class="btn primary" data-action="regen-itinerary" type="button">${icon("i-spark")} AI 生成草稿</button>`);
+    else actions.push(`<span class="pill">等待组织者生成</span>`);
+    actions.push(`<button class="btn ghost" data-action="open-add-item" type="button">${icon("i-plus")} 手动添加</button>`);
+  } else {
+    if (confirmed) actions.push(`<span class="pill ok">行程已确认</span>`);
+    else if (canManage) actions.push(`<button class="btn primary" data-action="confirm-itinerary" type="button">${icon("i-check")} 确认行程</button>`);
+    else actions.push(`<span class="pill">等待组织者确认</span>`);
+    if (canManage) actions.push(`<button class="btn ghost" data-action="regen-itinerary" type="button">重新生成</button>`);
+    actions.push(`<button class="btn ghost" data-action="open-add-item" type="button">${icon("i-plus")} 加一项</button>`);
+  }
 
   return `
     <div class="page-head">
@@ -697,11 +933,16 @@ function viewItinerary(trip) {
         <h2>${city ? esc(city.name) : "目的地待定"} · ${trip.days} 天</h2>
         <p>${rangeText(trip)} · ${itin.items} 个安排 · 行程预计人均 ${money(itin.cost)}</p>
       </div>
-      <div class="page-actions">
-        <button class="btn ghost" data-action="regen-itinerary" type="button">${icon("i-spark")} AI 重新生成</button>
-        <button class="btn primary" data-action="open-add-item" type="button">${icon("i-plus")} 加一项</button>
-      </div>
+      <div class="page-actions">${actions.join("")}</div>
     </div>
+
+    ${!city
+      ? `<div class="status-banner warn"><span>目的地还没定，定完才能生成行程。</span><button class="link-btn" data-view="destinations" type="button">去选目的地 ${icon("i-arrow")}</button></div>`
+      : !hasItems
+        ? `<div class="status-banner"><span>${canManage ? "还没有行程。先让 AI 生成一版草稿，或手动加第一项。" : "还没有行程。等组织者生成第一版，或你先手动加一项。"}</span></div>`
+        : !confirmed
+          ? `<div class="status-banner"><span>这是行程草稿，${canManage ? "确认后" : "等组织者确认后"}队友就知道最终版。</span></div>`
+          : `<div class="status-banner ok"><span>行程已确认${trip.itineraryConfirmedBy ? " · " + esc(trip.itineraryConfirmedBy) : ""}${trip.itineraryConfirmedAt ? " · " + fmtDate(trip.itineraryConfirmedAt.slice(0, 10)) : ""}</span></div>`}
 
     <div class="day-strip">
       <div class="day-tabs">
@@ -728,11 +969,12 @@ function viewItinerary(trip) {
           ${dayItems.map((item) => timelineItem(item, trip)).join("")}
         </div>` : `<div class="empty">
           <div class="empty-icon">${icon("i-route")}</div>
-          <h4>这一天还是空白的</h4>
-          <p>让 AI 根据目的地和偏好铺一版行程，或者自己加一项。</p>
+          <h4>${city ? "这一天还是空白的" : "先定目的地，再排行程"}</h4>
+          <p>${city ? (canManage ? "让 AI 根据目的地和大家的偏好铺一版草稿，或者自己加一项。" : "等组织者生成第一版，或者你先手动加一项。") : "目的地定了之后，AI 才能按城市和偏好生成行程。"}</p>
           <div class="row-btns center">
-            <button class="btn ghost sm" data-action="regen-itinerary" type="button">AI 生成行程</button>
-            <button class="btn primary sm" data-action="open-add-item" type="button">手动添加</button>
+            ${city
+              ? `${canManage ? `<button class="btn ghost sm" data-action="regen-itinerary" type="button">AI 生成草稿</button>` : ""}<button class="btn primary sm" data-action="open-add-item" type="button">手动添加</button>`
+              : `<button class="btn primary sm" data-view="destinations" type="button">去选目的地</button>`}
           </div>
         </div>`}
       </section>
@@ -747,9 +989,9 @@ function viewItinerary(trip) {
         <section class="panel">
           <div class="eyebrow">${icon("i-spark")} 小提示</div>
           <ul class="tip-list">
-            <li>把想去的都放进投票，<strong>${dayItems.filter((i) => (i.votes || []).length >= 3).length}</strong> 项已经获得 3 人以上支持。</li>
+            <li>${confirmed ? "行程已确认；新增或调整安排后会重新变为待确认。" : "行程还是草稿，确认后队友就知道最终版。"}</li>
+            <li>${dayItems.some((i) => (i.votes || []).length) ? "这天有 " + dayItems.filter((i) => (i.votes || []).length).length + " 项收到了队友支持。" : "还没有人对具体安排表态，点「想去」让队友看到偏好。"}</li>
             <li>${trip.members.filter((m) => m.availability !== "全程参与").length ? trip.members.filter((m) => m.availability !== "全程参与").map((m) => esc(m.name)).join("、") + " 的到达时间不同，首日安排尽量轻松。" : "全员全程参与，可以放心排满。"}</li>
-            <li>交通日别排太满，留一点迷路的时间。</li>
           </ul>
         </section>
       </aside>
@@ -783,6 +1025,7 @@ function timelineItem(item, trip) {
           </div>
           <div class="tl-actions">
             <button class="btn tiny ${voted ? "voted" : "ghost"}" data-action="item-vote" data-item="${item.id}" type="button">${icon("i-thumb")} ${voted ? "已支持" : "想去"}</button>
+            <button class="icon-btn tiny" data-action="expense-from-item" data-item="${item.id}" title="按这一项记一笔" type="button">${icon("i-wallet")}</button>
             <button class="icon-btn tiny" data-action="item-up" data-item="${item.id}" title="上移" type="button">${icon("i-arrow-up")}</button>
             <button class="icon-btn tiny" data-action="item-down" data-item="${item.id}" title="下移" type="button">${icon("i-arrow-down")}</button>
             <button class="icon-btn tiny danger" data-action="item-del" data-item="${item.id}" title="删除" type="button">${icon("i-trash")}</button>
@@ -803,9 +1046,8 @@ function viewExpenses(trip) {
   const mine = myBalance(trip);
   const itin = itineraryStats(trip);
   const perPerson = trip.members.length ? stats.total / trip.members.length : 0;
-  const projected = perPerson + itin.cost;
   const budget = trip.budgetPerPerson || 0;
-  const usePct = budget ? Math.round((projected / budget) * 100) : 0;
+  const actualPct = budget ? Math.round((perPerson / budget) * 100) : 0;
 
   const catTotal = stats.categories.reduce((s, c) => s + c.amount, 0) || 1;
   let acc = 0;
@@ -833,7 +1075,7 @@ function viewExpenses(trip) {
 
     <div class="expense-stats">
       <div class="stat-card"><div class="stat-top"><span>总支出</span></div><div class="stat-value">${money(stats.total)}</div><p>${trip.expenses.length} 笔 · 已含垫付</p></div>
-      <div class="stat-card"><div class="stat-top"><span>人均分摊</span></div><div class="stat-value">${money(perPerson)}</div><p>预算 ${money(budget)} · 已用 ${usePct}%</p></div>
+      <div class="stat-card"><div class="stat-top"><span>人均分摊</span></div><div class="stat-value">${money(perPerson)}</div><p>预算 ${money(budget)} · 已用 ${actualPct}%</p></div>
       <div class="stat-card"><div class="stat-top"><span>我已垫付</span></div><div class="stat-value">${money(mine?.paid || 0)}</div><p>${esc(me()?.name || "")} 的支出</p></div>
       <div class="stat-card highlight">
         <div class="stat-top"><span>${mine && mine.balance >= 0 ? "我应收" : "我应付"}</span></div>
@@ -856,10 +1098,12 @@ function viewExpenses(trip) {
       </section>
 
       <section class="panel">
-        <div class="panel-head"><div><div class="eyebrow">预算看板</div><h3>人均 ${money(projected)} / ${money(budget)}</h3></div></div>
-        <div class="progress big ${usePct > 100 ? "danger" : usePct > 85 ? "warn" : ""}"><i style="width:${Math.min(100, usePct)}%"></i></div>
-        <div class="budget-scale"><span>已发生 ${money(perPerson)}</span><span>行程预计 +${money(itin.cost)}</span><span>${usePct}%</span></div>
-        <p class="panel-sub">${usePct > 100 ? "已经超出人均预算，建议压缩行程中的付费项目，或把预算上调到 " + money(Math.ceil(projected / 100) * 100) + "。" : "按现在的节奏，人均还能留下 " + money(Math.max(0, budget - projected)) + " 的机动资金。建议留出 10% 应急。"}</p>
+        <div class="panel-head"><div><div class="eyebrow">预算看板</div><h3>人均已发生 ${money(perPerson)} / ${money(budget)}</h3></div></div>
+        <div class="progress big ${actualPct > 100 ? "danger" : actualPct > 85 ? "warn" : ""}"><i style="width:${Math.min(100, actualPct)}%"></i></div>
+        <div class="budget-scale"><span>已发生 ${money(perPerson)}</span><span>行程预计 +${money(itin.cost)}</span><span>${actualPct}%</span></div>
+        <p class="panel-sub">${actualPct > 100
+          ? "已发生支出已经超出人均预算，建议压缩行程中的付费项目，或把预算上调到 " + money(Math.ceil(perPerson / 100) * 100) + "。"
+          : "已发生 " + money(perPerson) + "，行程还有约 " + money(itin.cost) + " 的预估；如果全部发生，预计合计 " + money(perPerson + itin.cost) + "。建议留出 10% 应急。"}</p>
       </section>
     </div>
 
@@ -879,7 +1123,7 @@ function viewExpenses(trip) {
           <strong>${money(t.amount)}</strong>
         </div>`;
         }).join("")}
-      </div>` : `<div class="empty sm"><p>账目已经平了，不需要任何转账。</p></div>`}
+      </div>` : trip.expenses.length ? `<div class="empty sm"><p>账目已经平了，不需要任何转账。</p></div>` : `<div class="empty sm"><p>还没有账目，记第一笔后会自动生成结算方案。</p><button class="btn ghost sm" data-action="open-expense" type="button">记第一笔</button></div>`}
       <p class="panel-sub">基于每笔支出的付款人与参与人自动计算，并按最少转账次数匹配。转账完成后点左侧圆点标记，修改账目会自动重算。</p>
     </section>
 
@@ -996,9 +1240,28 @@ function prefsModal() {
 
 function createModal() {
   openModal(`
-    ${modalHead("新建一次毕业旅行", "先起个名字，剩下的交给队友一起决定")}
+    ${modalHead("新建一次毕业旅行", "先决定去哪，再决定怎么玩")}
     <form data-form="create" class="modal-form">
       <div class="modal-body">
+        <div class="mode-choice">
+          <label class="mode-card">
+            <input type="radio" name="destinationMode" value="known" checked />
+            <strong>已经定好去哪</strong>
+            <span>直接进入行程规划，AI 生成或手动添加</span>
+          </label>
+          <label class="mode-card">
+            <input type="radio" name="destinationMode" value="decide" />
+            <strong>还没定，一起决定</strong>
+            <span>先收偏好和心愿，再投票选目的地</span>
+          </label>
+        </div>
+        <label class="field" id="createDestField">
+          <span>目的地</span>
+          <select name="destinationId" required>
+            <option value="">选一个城市</option>
+            ${CITIES.map((c) => `<option value="${c.id}">${esc(c.name)} · 人均约 ${money(c.avgCost)}</option>`).join("")}
+          </select>
+        </label>
         <label class="field"><span>旅行名称</span><input name="tripName" required maxlength="24" value="毕业旅行 · 我们的夏天" /></label>
         <div class="field-row">
           <label class="field"><span>出发日期</span><input name="startDate" type="date" required value="${addDays(todayISO(), 30)}" /></label>
@@ -1006,25 +1269,30 @@ function createModal() {
         </div>
         <div class="field-row">
           <label class="field"><span>人均预算（元）</span><input name="budget" type="number" min="0" step="100" value="3000" /></label>
-          <label class="field"><span>目的地</span>
-            <select name="destinationId">
-              <option value="">先投票决定</option>
-              ${CITIES.map((c) => `<option value="${c.id}">${esc(c.name)} · 人均约 ${money(c.avgCost)}</option>`).join("")}
-            </select>
-          </label>
-        </div>
-        <div class="field-row">
           <label class="field"><span>我的昵称</span><input name="name" required maxlength="12" placeholder="如：林一" value="${esc(me()?.name || "")}" /></label>
-          <label class="field"><span>我的出发城市</span><input name="origin" maxlength="12" placeholder="如：北京" value="${esc(me()?.origin || "")}" /></label>
         </div>
-        <p class="form-hint">创建后会生成专属邀请码，同学可以在「加入」里输入邀请码进入同一趟旅行。</p>
+        <label class="field"><span>我的出发城市</span><input name="origin" maxlength="12" placeholder="如：北京" value="${esc(me()?.origin || "")}" /></label>
+        <p class="form-hint">创建后会生成专属邀请码。已定目的地会直接进入行程页；待定目的地会先带你去邀请队友、收偏好。</p>
       </div>
       <div class="modal-foot">
         <button class="btn ghost" type="button" data-action="close-modal">取消</button>
-        <button class="btn primary" type="submit">创建并开始组队</button>
+        <button class="btn primary" type="submit">创建旅行</button>
       </div>
     </form>
   `);
+}
+
+function onDocumentChange(e) {
+  if (!e.target || e.target.name !== "destinationMode") return;
+  const known = e.target.value === "known";
+  const field = $("#createDestField");
+  if (!field) return;
+  field.hidden = !known;
+  const select = field.querySelector("select");
+  if (select) {
+    select.required = known;
+    if (!known) select.value = "";
+  }
 }
 
 function joinModal(prefill = "") {
@@ -1050,24 +1318,29 @@ function joinModal(prefill = "") {
 
 let editingExpenseId = null;
 
-function expenseModal(expenseId = null) {
+function expenseModal(expenseId = null, prefill = null) {
   const trip = currentTrip();
   const my = me();
   const e = expenseId ? trip.expenses.find((x) => x.id === expenseId) : null;
   editingExpenseId = e ? e.id : null;
+  const p = prefill || {};
+  const title = e ? e.title : (p.title || "");
+  const amount = e ? e.amount : (Number(p.amount) > 0 ? p.amount : "");
+  const category = e ? e.category : (p.category || EXPENSE_CATEGORIES[0].id);
+  const note = e ? (e.note || "") : (p.note || "");
   const selected = new Set(e ? e.participants : trip.members.map((m) => m.id));
   openModal(`
     ${modalHead(e ? "编辑这笔支出" : "记一笔支出", e ? "修改后会自动重新计算分摊与结算" : "谁付的钱、谁参与了，决定最后怎么摊")}
     <form data-form="expense" class="modal-form">
       <div class="modal-body">
         <div class="field-row">
-          <label class="field"><span>支出名称</span><input name="title" required maxlength="24" placeholder="如：民宿尾款" value="${e ? esc(e.title) : ""}" /></label>
-          <label class="field"><span>金额（元）</span><input name="amount" type="number" min="0.01" step="0.01" required placeholder="0.00" value="${e ? e.amount : ""}" /></label>
+          <label class="field"><span>支出名称</span><input name="title" required maxlength="24" placeholder="如：民宿尾款" value="${esc(title)}" /></label>
+          <label class="field"><span>金额（元）</span><input name="amount" type="number" min="0.01" step="0.01" required placeholder="0.00" value="${amount}" /></label>
         </div>
         <div class="field">
           <span>分类</span>
           <div class="choice-grid compact">
-            ${EXPENSE_CATEGORIES.map((c, i) => `<label class="choice"><input type="radio" name="category" value="${c.id}" ${(e ? e.category === c.id : i === 0) ? "checked" : ""}/><span>${c.icon} ${c.name}</span></label>`).join("")}
+            ${EXPENSE_CATEGORIES.map((c) => `<label class="choice"><input type="radio" name="category" value="${c.id}" ${category === c.id ? "checked" : ""}/><span>${c.icon} ${c.name}</span></label>`).join("")}
           </div>
         </div>
         <div class="field-row">
@@ -1082,7 +1355,7 @@ function expenseModal(expenseId = null) {
             ${trip.members.map((m) => `<label class="choice"><input type="checkbox" name="participants" value="${m.id}" ${selected.has(m.id) ? "checked" : ""}/><span>${esc(m.name)}</span></label>`).join("")}
           </div>
         </div>
-        <label class="field"><span>备注</span><input name="note" maxlength="30" placeholder="可选" value="${e ? esc(e.note || "") : ""}" /></label>
+        <label class="field"><span>备注</span><input name="note" maxlength="30" placeholder="可选" value="${esc(note)}" /></label>
       </div>
       <div class="modal-foot">
         <button class="btn ghost" type="button" data-action="close-modal">取消</button>
@@ -1119,6 +1392,28 @@ function addItemModal() {
   `);
 }
 
+function tripMenuModal() {
+  const trip = currentTrip();
+  const trips = getState().trips;
+  openModal(`
+    ${modalHead("切换旅行", "你在同行的所有旅行")}
+    <div class="modal-body">
+      <div class="switch-list">
+        ${trips.map((t) => `<button class="switch-row ${t.id === trip.id ? "active" : ""}" data-action="switch-trip" data-trip="${t.id}" type="button">
+          <div><strong>${esc(t.name)}</strong><small>${t.members.length} 人 · ${t.days} 天 · ${t.cloud ? "云端" : t.demo ? "示例" : "本地"}</small></div>
+          ${t.id === trip.id ? `<span class="current-tag">当前</span>` : icon("i-arrow")}
+        </button>`).join("")}
+      </div>
+      <div class="row-btns" style="margin-top:12px">
+        <button class="btn ghost" data-action="open-create" type="button">新建旅行</button>
+        <button class="btn ghost" data-action="open-join" type="button">用邀请码加入</button>
+        <button class="btn ghost" data-action="open-settings" type="button">旅行设置</button>
+      </div>
+    </div>
+    <div class="modal-foot"><button class="btn ghost" data-action="close-modal" type="button">关闭</button></div>
+  `, { size: "sm" });
+}
+
 function switchModal() {
   const trip = currentTrip();
   openModal(`
@@ -1142,17 +1437,17 @@ function assistantAnswer(q) {
   const stats = expenseStats(trip);
   const itin = itineraryStats(trip);
   const perPerson = trip.members.length ? stats.total / trip.members.length : 0;
-  const projected = perPerson + itin.cost;
   const budget = trip.budgetPerPerson || 0;
   const prefs = trip.members.filter((m) => m.prefDone);
   const pending = trip.members.filter((m) => !m.prefDone);
   const transfers = settlementPlan(trip);
 
   if (q === "budget") {
-    const gap = budget - projected;
-    return `按 ${trip.members.length} 人计算，目前已发生人均 ${money(perPerson)}，行程中还预计花 ${money(itin.cost)}，合计约 <strong>${money(projected)}</strong>。人均预算 ${money(budget)}，${gap >= 0 ? `还能剩 <strong>${money(gap)}</strong>，建议留出 10% 应急。` : `已经超了 <strong>${money(-gap)}</strong>，可以砍掉 1—2 个付费项目，或者把预算上调到 ${money(Math.ceil(projected / 100) * 100)}。`}`;
+    const remaining = budget - perPerson;
+    return `目前已记账的人均支出是 <strong>${money(perPerson)}</strong>，人均预算 ${money(budget)}，${remaining >= 0 ? `还剩 <strong>${money(remaining)}</strong>` : `已经超出 <strong>${money(-remaining)}</strong>`}。行程里还有约 ${money(itin.cost)} 的预估；如果这些也发生，预计人均合计 <strong>${money(perPerson + itin.cost)}</strong>。`;
   }
   if (q === "city") {
+    if (!prefs.length) return "还没有人填偏好。先收齐预算、风格和心愿，再让匹配度说话，否则推荐没有依据。";
     return `综合 ${prefs.length} 位成员的预算、风格、心愿目的地和出行季节，<strong>${esc(top.city.name)}</strong> 匹配度最高，为 <strong>${top.score} 分</strong>，已经有 ${top.voters.length} 人投票。主要原因：${top.reasons.slice(0, 2).join("；")}。`;
   }
   if (q === "pending") {
@@ -1205,7 +1500,7 @@ function settingsModal() {
           <label class="field"><span>天数</span><input name="days" type="number" min="1" max="7" value="${trip.days}" required /></label>
         </div>
         <label class="field"><span>人均预算（元）</span><input name="budgetPerPerson" type="number" min="0" step="100" value="${trip.budgetPerPerson}" /></label>
-        <p class="form-hint">修改天数不会自动重建行程，可在行程页使用「AI 重新生成」。</p>
+        <p class="form-hint">修改日期或天数会让行程变为待确认；需要重排时去行程页重新生成。</p>
       </div>
       <div class="modal-foot">
         <button class="btn ghost" type="button" data-action="close-modal">取消</button>
@@ -1238,6 +1533,10 @@ function onDocumentClick(e) {
   if (tripBtn) {
     setCurrentTrip(tripBtn.dataset.trip);
     $("#tripMenu").hidden = true;
+    if (tripBtn.dataset.action === "switch-trip") {
+      closeModal();
+      toast("已切换旅行");
+    }
     return;
   }
 
@@ -1249,6 +1548,12 @@ function onDocumentClick(e) {
     case "close-modal": closeModal(); break;
     case "open-create": $("#tripMenu").hidden = true; createModal(); break;
     case "open-join": $("#tripMenu").hidden = true; joinModal(); break;
+    case "open-trip-menu": $("#tripMenu").hidden = true; tripMenuModal(); break;
+    case "switch-trip":
+      setCurrentTrip(actionEl.dataset.trip);
+      closeModal();
+      toast("已切换旅行");
+      break;
     case "open-pref": prefsModal(); break;
     case "open-switch":
       if (trip.cloud) { toast("云端旅行使用当前登录身份，不能切换成员", "warn"); break; }
@@ -1296,24 +1601,25 @@ function onDocumentClick(e) {
     case "set-dest": {
       const cityId = actionEl.dataset.city;
       const city = CITY_MAP[cityId];
-      if (trip.destinationId === cityId) { toast("已经是当前目的地了"); break; }
+      if (!city) break;
+      if (!isOrganizer(trip)) { toast("只有组织者可以确认目的地", "warn"); break; }
+      if (trip.destinationStatus === "decided" && trip.destinationId === cityId) { toast("已经是当前目的地了"); break; }
       const hasPlan = Object.values(trip.itinerary || {}).some((list) => list.length);
-      if (hasPlan) {
-        confirmModal({
-          title: "把目的地定为 " + city.name + "？",
-          text: "AI 会按「" + city.name + "」重新生成 " + trip.days + " 天行程，现有安排会被覆盖。",
-          confirmText: "确定并生成行程",
-          onConfirm: () => {
-            setDestination(cityId, true);
-            closeModal();
-            setView("itinerary");
-            toast("已切换到 " + city.name + "，行程已生成");
-          }
-        });
-      } else {
-        setDestination(cityId, true);
-        toast("目的地已定为 " + city.name + "，行程已生成");
-      }
+      const apply = () => {
+        const res = decideDestination(cityId);
+        if (!res.ok) { toast(res.error, "warn"); return; }
+        closeModal();
+        setView("itinerary");
+        toast("目的地已定为 " + city.name + (res.hadPlan ? "，原行程已清空" : "") + "，去生成行程吧", "ok");
+      };
+      confirmModal({
+        title: "把目的地定为 " + city.name + "？",
+        text: hasPlan
+          ? "现有 " + trip.days + " 天行程会被清空，需要按新目的地重新生成。"
+          : "确认后目的地会锁定，进入行程规划；其他成员会看到这个结果。",
+        confirmText: hasPlan ? "确定并清空行程" : "确认目的地",
+        onConfirm: apply
+      });
       break;
     }
     case "set-day":
@@ -1322,17 +1628,50 @@ function onDocumentClick(e) {
       break;
     case "regen-itinerary":
       if (!trip.destinationId) { toast("先选一个目的地", "warn"); setView("destinations"); break; }
+      if (!isOrganizer(trip)) { toast("只有组织者可以重新生成行程", "warn"); break; }
       confirmModal({
-        title: "让 AI 重新排一遍行程？",
-        text: "会基于当前目的地与成员偏好重新生成 " + trip.days + " 天安排，现有行程将被覆盖。",
+        title: "重新生成一版行程草稿？",
+        text: "会按当前目的地和成员偏好重排 " + trip.days + " 天，现有安排会被覆盖。",
         confirmText: "重新生成",
         onConfirm: () => {
-          regenerateItinerary();
+          const res = regenerateItinerary();
           closeModal();
-          toast("行程已重新生成");
+          if (!res.ok) { toast(res.error, "warn"); return; }
+          toast("行程草稿已生成，确认后生效");
         }
       });
       break;
+    case "confirm-itinerary": {
+      const res = confirmItinerary();
+      if (!res.ok) { toast(res.error, "warn"); break; }
+      toast("行程已确认，队友可以看到最终版了");
+      break;
+    }
+    case "reopen-destination": {
+      if (!isOrganizer(trip)) { toast("只有组织者可以重新讨论目的地", "warn"); break; }
+      const count = Object.values(trip.itinerary || {}).reduce((n, list) => n + list.length, 0);
+      confirmModal({
+        title: "重新讨论目的地？",
+        text: "当前目的地和 " + count + " 项行程都会被清空，回到投票阶段。",
+        confirmText: "重新讨论",
+        danger: true,
+        onConfirm: () => {
+          const res = reopenDestination();
+          closeModal();
+          if (!res.ok) { toast(res.error, "warn"); return; }
+          setView("destinations");
+          toast("已回到目的地投票");
+        }
+      });
+      break;
+    }
+    case "expense-from-item": {
+      const item = (trip.itinerary[activeDay] || []).find((i) => i.id === actionEl.dataset.item);
+      if (!item) break;
+      const catMap = { food: "food", transport: "transport", stay: "stay", ticket: "ticket", fun: "fun", spot: "fun", night: "fun" };
+      expenseModal(null, { title: item.title, amount: item.cost, category: catMap[item.type] || "other", note: item.place || "" });
+      break;
+    }
     case "open-add-item": addItemModal(); break;
     case "item-vote":
       toggleItemVote(activeDay, actionEl.dataset.item);
@@ -1472,22 +1811,29 @@ async function onDocumentSubmit(e) {
   }
 
   if (type === "create") {
+    const mode = String(fd.get("destinationMode") || "known");
+    const destinationId = mode === "known" ? String(fd.get("destinationId") || "") : null;
+    if (mode === "known" && !destinationId) {
+      toast("选一个目的地，或改成「一起决定」", "warn");
+      return;
+    }
     const trip = await createTrip({
       tripName: String(fd.get("tripName") || "毕业旅行").trim(),
       startDate: String(fd.get("startDate")),
       days: Number(fd.get("days")),
       budget: Number(fd.get("budget")),
-      destinationId: String(fd.get("destinationId") || "") || null,
+      destinationMode: mode,
+      destinationId,
       name: String(fd.get("name") || "我").trim(),
       origin: String(fd.get("origin") || "").trim()
     });
     if (trip.cloud) syncedHashes.set(trip.id, tripHash(trip));
     closeModal();
-    setView("overview");
+    setView(mode === "known" ? "itinerary" : "team");
     if (trip._cloudError) {
       toast("已保存在本地（云端创建失败：" + trip._cloudError + "）", "warn");
     } else {
-      toast(trip.cloud ? "旅行已创建并同步到云端，邀请码 " + trip.inviteCode : "旅行已创建，邀请码 " + trip.inviteCode, "ok");
+      toast(mode === "known" ? "旅行已创建，去生成第一版行程" : "旅行已创建，去邀请队友并收偏好", "ok");
     }
     return;
   }
@@ -1611,6 +1957,7 @@ function boot() {
 
   document.addEventListener("click", onDocumentClick);
   document.addEventListener("submit", onDocumentSubmit);
+  document.addEventListener("change", onDocumentChange);
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !$("#modalRoot").hidden) closeModal();
   });

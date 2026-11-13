@@ -120,13 +120,21 @@ function seedExpenses() {
   ];
 }
 
-function seedState() {
+function makeMainDemo() {
   const start = addDays(todayISO(), 42);
   const trip = {
     id: "trip_demo",
     name: "毕业旅行 · 去看海",
     demo: true,
     destinationId: "xiamen",
+    destinationMode: "known",
+    destinationStatus: "decided",
+    destinationDecidedBy: "林一",
+    destinationDecidedAt: new Date(Date.now() - 1000 * 60 * 60 * 26).toISOString(),
+    decisionRule: "organizer",
+    itineraryConfirmed: true,
+    itineraryConfirmedBy: "林一",
+    itineraryConfirmedAt: new Date(Date.now() - 1000 * 60 * 60 * 18).toISOString(),
     startDate: start,
     days: 4,
     budgetPerPerson: 3000,
@@ -144,32 +152,113 @@ function seedState() {
     itinerary: {},
     expenses: seedExpenses(),
     activity: [
-      { id: "a1", text: "林一 创建了这次毕业旅行，并生成了邀请码", at: new Date(Date.now() - 1000 * 60 * 60 * 26).toISOString(), kind: "team" },
+      { id: "a1", text: "林一 创建了这次毕业旅行，目的地定为「厦门」", at: new Date(Date.now() - 1000 * 60 * 60 * 26).toISOString(), kind: "team" },
       { id: "a2", text: "苏晴、何苗 补全了出行偏好", at: new Date(Date.now() - 1000 * 60 * 60 * 20).toISOString(), kind: "pref" },
       { id: "a3", text: "陈望 支付了去程高铁票 ¥2,960", at: new Date(Date.now() - 1000 * 60 * 60 * 8).toISOString(), kind: "money" },
-      { id: "a4", text: "系统完成了一次目的地共识计算", at: new Date(Date.now() - 1000 * 60 * 60 * 2).toISOString(), kind: "ai" }
+      { id: "a4", text: "林一 确认了 4 天行程", at: new Date(Date.now() - 1000 * 60 * 60 * 18).toISOString(), kind: "plan" }
     ]
   };
-  trip.itinerary = generateItinerary(trip, CITY_MAP.xiamen, trip.members);
+  trip.itinerary = generateItinerary(trip, CITY_MAP.xiamen, trip.members, { seedVotes: true });
+  return trip;
+}
+
+function makeDecideDemo() {
+  const members = [
+    { id: "d2_zhou", name: "周野", color: MEMBER_COLORS[0], origin: "北京", budget: 2600, styles: ["海滨", "摄影", "美食"], wishes: ["qingdao"], availability: "全程参与", note: "想拍一组海边胶片", prefDone: true, role: "organizer" },
+    { id: "d2_man", name: "林小满", color: MEMBER_COLORS[1], origin: "上海", budget: 2800, styles: ["文艺", "躺平", "海滨"], wishes: ["dali"], availability: "全程参与", note: "住得舒服比打卡重要", prefDone: true },
+    { id: "d2_ke", name: "陈可", color: MEMBER_COLORS[2], origin: "广州", budget: 2200, styles: ["美食", "城市", "夜生活"], wishes: ["chongqing"], availability: "晚到 1 天", note: "火锅和夜景必须安排", prefDone: true },
+    { id: "d2_da", name: "苏打", color: MEMBER_COLORS[3], origin: "成都", budget: 3200, styles: ["摄影", "山川", "公路"], wishes: ["chuanxi"], availability: "全程参与", note: "想走一条人少的线", prefDone: true },
+    { id: "d2_he", name: "何一", color: MEMBER_COLORS[4], origin: "武汉", budget: 2400, styles: ["海滨", "美食"], wishes: ["xiamen", "qingdao"], availability: "全程参与", note: "", prefDone: true },
+    { id: "d2_tang", name: "唐唐", color: MEMBER_COLORS[5], origin: "长沙", budget: null, styles: [], wishes: [], availability: "时间待定", note: "", prefDone: false }
+  ];
   return {
-    version: 1,
-    currentTripId: trip.id,
-    meByTrip: { [trip.id]: "m_lin" },
-    trips: [trip]
+    id: "trip_demo_decide",
+    name: "毕业旅行 · 去哪儿都行",
+    demo: true,
+    destinationId: null,
+    destinationMode: "decide",
+    destinationStatus: "undecided",
+    destinationDecidedBy: null,
+    destinationDecidedAt: null,
+    decisionRule: "organizer",
+    itineraryConfirmed: false,
+    startDate: addDays(todayISO(), 68),
+    days: 5,
+    budgetPerPerson: 2500,
+    inviteCode: "GRAD27",
+    createdAt: new Date(Date.now() - 1000 * 60 * 60 * 30).toISOString(),
+    members,
+    candidates: [
+      { cityId: "qingdao", votes: ["d2_zhou", "d2_he"] },
+      { cityId: "dali", votes: ["d2_man"] },
+      { cityId: "chongqing", votes: ["d2_ke"] },
+      { cityId: "chuanxi", votes: ["d2_da"] },
+      { cityId: "xiamen", votes: ["d2_he"] },
+      { cityId: "changsha", votes: [] }
+    ],
+    itinerary: {},
+    expenses: [],
+    activity: [
+      { id: "b1", text: "周野 创建了这次毕业旅行，等大家一起定目的地", at: new Date(Date.now() - 1000 * 60 * 60 * 30).toISOString(), kind: "team" },
+      { id: "b2", text: "5 位成员填完了偏好，正在等唐唐", at: new Date(Date.now() - 1000 * 60 * 60 * 6).toISOString(), kind: "pref" },
+      { id: "b3", text: "目的地共识已更新，青岛暂时领先", at: new Date(Date.now() - 1000 * 60 * 60 * 2).toISOString(), kind: "ai" }
+    ]
   };
 }
 
-/* ---------- 状态管理 ---------- */
+function seedState() {
+  const main = makeMainDemo();
+  const decide = makeDecideDemo();
+  return {
+    version: 1,
+    currentTripId: main.id,
+    meByTrip: { [main.id]: "m_lin", [decide.id]: "d2_zhou" },
+    trips: [main, decide]
+  };
+}
 
-let state = load();
-let cloudUid = null;
+export function normalizeTrip(trip) {
+  if (!trip) return trip;
+  if (!trip.destinationMode) trip.destinationMode = trip.destinationId ? "known" : "decide";
+  if (!trip.destinationStatus) trip.destinationStatus = trip.destinationId ? "decided" : "undecided";
+  if (!trip.decisionRule) trip.decisionRule = "organizer";
+  if (typeof trip.itineraryConfirmed !== "boolean") {
+    trip.itineraryConfirmed = Boolean(trip.demo && Object.values(trip.itinerary || {}).some((list) => list.length));
+  }
+  if (trip.destinationStatus === "decided" && !trip.destinationDecidedBy && trip.members && trip.members[0]) {
+    trip.destinationDecidedBy = trip.members[0].name;
+    trip.destinationDecidedAt = trip.createdAt;
+  }
+  trip.members = trip.members || [];
+  trip.candidates = trip.candidates || [];
+  trip.itinerary = trip.itinerary || {};
+  trip.expenses = trip.expenses || [];
+  trip.activity = trip.activity || [];
+  trip.settledKeys = trip.settledKeys || [];
+  return trip;
+}
+
+function migrate(parsed) {
+  parsed.trips = (parsed.trips || []).map(normalizeTrip);
+  if (parsed.trips.some((t) => t.id === "trip_demo") && !parsed.trips.some((t) => t.id === "trip_demo_decide")) {
+    const decide = makeDecideDemo();
+    parsed.trips.push(decide);
+    parsed.meByTrip = parsed.meByTrip || {};
+    parsed.meByTrip[decide.id] = "d2_zhou";
+  }
+  return parsed;
+}
 
 function load() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (parsed && parsed.trips && parsed.trips.length) return parsed;
+      if (parsed && parsed.trips && parsed.trips.length) {
+        const migrated = migrate(parsed);
+        persist(migrated);
+        return migrated;
+      }
     }
   } catch (e) {
     console.warn("读取本地数据失败", e);
@@ -178,6 +267,11 @@ function load() {
   persist(seeded);
   return seeded;
 }
+
+/* ---------- 状态管理 ---------- */
+
+let state = load();
+let cloudUid = null;
 
 function persist(s = state) {
   try {
@@ -253,7 +347,9 @@ function voteSeed(members, idx, ratio = 0.72) {
     .map((m) => m.id);
 }
 
-export function generateItinerary(trip, city, members) {
+export function generateItinerary(trip, city, members, options = {}) {
+  if (!city) return {};
+  const { seedVotes = false } = options;
   const days = clamp(Number(trip.days) || 3, 1, 7);
   const all = city?.spots || [];
   const daySpots = all.filter((s) => s.type === "spot" || s.type === "fun" || s.type === "transport");
@@ -261,7 +357,42 @@ export function generateItinerary(trip, city, members) {
   const nights = all.filter((s) => s.type === "night");
   const result = {};
   let itemIndex = 0;
-  const pools = { spot: [...daySpots], food: [...foods], night: [...nights] };
+
+  const prefs = members.filter((m) => m.prefDone);
+  const styleCount = {};
+  prefs.forEach((m) => (m.styles || []).forEach((s) => { styleCount[s] = (styleCount[s] || 0) + 1; }));
+  const budgets = prefs.map((m) => Number(m.budget) || 0).filter((n) => n > 0);
+  const avgBudget = budgets.length ? budgets.reduce((a, b) => a + b, 0) / budgets.length : 0;
+  const keywords = {
+    "海滨": ["海", "岛", "沙滩", "环岛", "船", "日落", "浪"],
+    "文艺": ["书店", "咖啡", "老别墅", "艺术", "文创", "教堂", "街"],
+    "美食": ["餐", "小吃", "海鲜", "夜市", "咖啡", "排档", "茶"],
+    "摄影": ["日落", "夜景", "拍照", "老城", "环岛", "海"],
+    "夜生活": ["夜市", "酒吧", "夜游", "夜景"],
+    "山川": ["山", "湖", "徒步", "溪", "草原"],
+    "徒步": ["徒步", "山", "步道", "环岛"],
+    "古城": ["古城", "古镇", "老街", "寺"],
+    "躺平": ["咖啡", "民宿", "沙滩", "公园", "茶馆"],
+    "公路": ["环岛", "公路", "骑行", "自驾"],
+    "城市": ["街", "市", "广场", "地铁", "夜市"]
+  };
+  const scoreSpot = (spot) => {
+    const text = (spot.title || "") + " " + (spot.place || "") + " " + (spot.desc || "");
+    let score = 0;
+    Object.entries(styleCount).forEach(([style, n]) => {
+      const words = keywords[style] || [style];
+      if (words.some((w) => text.includes(w))) score += n * 2;
+    });
+    if (avgBudget && Number(spot.cost) > avgBudget * 0.22) score -= 1.5;
+    if (Number(spot.cost) === 0) score += 0.5;
+    return score;
+  };
+  const sortPool = (arr) => arr
+    .map((s, i) => ({ s, i, score: scoreSpot(s) }))
+    .sort((a, b) => b.score - a.score || a.i - b.i)
+    .map((x) => x.s);
+
+  const pools = { spot: sortPool(daySpots), food: sortPool(foods), night: sortPool(nights) };
   const used = { spot: 0, food: 0, night: 0 };
 
   const take = (kind) => {
@@ -282,7 +413,7 @@ export function generateItinerary(trip, city, members) {
       cost: spot ? spot.cost : fallback.cost || 0,
       duration: spot ? spot.duration : fallback.duration || "1.5h",
       note: spot ? spot.desc : fallback.note || "留给临时起意的时间",
-      votes: voteSeed(members, itemIndex)
+      votes: seedVotes ? voteSeed(members, itemIndex) : []
     };
     itemIndex++;
     return item;
@@ -294,14 +425,14 @@ export function generateItinerary(trip, city, members) {
   for (let d = 1; d <= days; d++) {
     const list = [];
     if (days === 1) {
-      list.push({ id: uid("i"), day: d, time: "09:30", title: "抵达" + city.name + " · 放下行李", place: "车站 / 机场", type: "transport", cost: 30, duration: "1.5h", note: "集合、买杯喝的，开始这趟旅行", votes: voteSeed(members, 0) });
+      list.push({ id: uid("i"), day: d, time: "09:30", title: "抵达" + city.name + " · 放下行李", place: "车站 / 机场", type: "transport", cost: 30, duration: "1.5h", note: "集合、买杯喝的，开始这趟旅行", votes: seedVotes ? voteSeed(members, 0) : [] });
       itemIndex++;
       list.push(lunch(d));
       list.push(make(d, "14:00", "spot", { title: "城市漫步", cost: 0, duration: "2h" }));
       list.push(dinner(d));
       list.push(make(d, "21:00", "night", { title: "夜色散步", cost: 0, duration: "1.5h" }));
     } else if (d === 1) {
-      list.push({ id: uid("i"), day: d, time: "14:00", title: "抵达" + city.name + " · 入住民宿", place: "车站 / 机场", type: "transport", cost: 30, duration: "1.5h", note: "集合、放下行李，先去买杯喝的", votes: voteSeed(members, 0) });
+      list.push({ id: uid("i"), day: d, time: "14:00", title: "抵达" + city.name + " · 入住民宿", place: "车站 / 机场", type: "transport", cost: 30, duration: "1.5h", note: "集合、放下行李，先去买杯喝的", votes: seedVotes ? voteSeed(members, 0) : [] });
       itemIndex++;
       list.push(make(d, "16:30", "spot", { title: "老城随便走走", cost: 0, duration: "2h" }));
       list.push(dinner(d));
@@ -309,7 +440,7 @@ export function generateItinerary(trip, city, members) {
     } else if (d === days) {
       list.push(make(d, "09:00", "spot", { title: "最后的 city walk", cost: 0, duration: "2h" }));
       list.push(lunch(d));
-      list.push({ id: uid("i"), day: d, time: "14:00", title: "返程 · 打包一杯咖啡", place: "车站 / 机场", type: "transport", cost: 30, duration: "2h", note: "记得清点证件和充电器", votes: voteSeed(members, 5) });
+      list.push({ id: uid("i"), day: d, time: "14:00", title: "返程 · 打包一杯咖啡", place: "车站 / 机场", type: "transport", cost: 30, duration: "2h", note: "记得清点证件和充电器", votes: seedVotes ? voteSeed(members, 5) : [] });
       itemIndex++;
     } else {
       list.push(make(d, "09:00", "spot", { title: "早上好 · 慢慢起床", cost: 0, duration: "2h" }));
@@ -352,6 +483,21 @@ export function cityInsight(trip, city) {
   const candidate = trip.candidates.find((c) => c.cityId === city.id) || { votes: [] };
   const voters = candidate.votes.map((id) => memberById(trip, id)).filter(Boolean);
   const prefs = trip.members.filter((m) => m.prefDone);
+  const votedByMe = voters.some((m) => m.id === meId());
+  if (!prefs.length) {
+    return {
+      city,
+      candidate,
+      voters,
+      score: null,
+      prefAvg: null,
+      medianBudget: 0,
+      canAfford: 0,
+      overBudget: [],
+      reasons: ["等大家填完偏好后，生成推荐理由"],
+      votedByMe
+    };
+  }
   const scores = prefs.map((m) => scoreCityForMember(trip, city, m)).filter((n) => n != null);
   const prefAvg = scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : 60;
 
@@ -393,7 +539,8 @@ export function cityInsight(trip, city) {
 }
 
 export function rankedCities(trip) {
-  return CITIES.map((c) => cityInsight(trip, c)).sort((a, b) => b.score - a.score || b.voters.length - a.voters.length);
+  const value = (x) => (x.score == null ? -1 : x.score);
+  return CITIES.map((c) => cityInsight(trip, c)).sort((a, b) => value(b) - value(a) || b.voters.length - a.voters.length);
 }
 
 export function consensusTags(trip) {
@@ -489,6 +636,7 @@ export function myBalance(trip) {
 
 export function toggleCityVote(cityId) {
   const trip = currentTrip();
+  if (trip.destinationStatus === "decided") return false;
   const candidate = trip.candidates.find((c) => c.cityId === cityId);
   if (!candidate) return false;
   const id = meId();
@@ -499,24 +647,79 @@ export function toggleCityVote(cityId) {
   return idx < 0;
 }
 
-export function setDestination(cityId, regenerate = true) {
+export function isOrganizer(trip = currentTrip()) {
+  if (!trip) return false;
+  if (trip.demo) return true;
+  if (trip.ownerId && cloudUid && trip.ownerId === cloudUid) return true;
+  return me()?.role === "organizer";
+}
+
+export function decideDestination(cityId) {
   const trip = currentTrip();
-  trip.destinationId = cityId;
   const city = CITY_MAP[cityId];
-  if (regenerate) {
-    trip.itinerary = generateItinerary(trip, city, trip.members);
-    const name = me()?.name || "有人";
-    addActivity(trip, name + " 把目的地定为「" + city.name + "」，行程已重新生成", "team");
+  if (!city) return { ok: false, error: "没有找到这个目的地" };
+  if (!isOrganizer(trip)) return { ok: false, error: "只有组织者可以确认目的地" };
+  const hadPlan = Object.values(trip.itinerary || {}).some((list) => list.length);
+  const changed = trip.destinationId !== cityId || trip.destinationStatus !== "decided";
+  trip.destinationId = cityId;
+  trip.destinationStatus = "decided";
+  trip.destinationDecidedBy = me()?.name || "";
+  trip.destinationDecidedAt = new Date().toISOString();
+  if (changed) {
+    trip.itinerary = {};
+    trip.itineraryConfirmed = false;
+    addActivity(trip, (me()?.name || "组织者") + " 把目的地定为「" + city.name + "」" + (hadPlan ? "，原行程已清空" : ""), "team");
   }
   emit();
+  return { ok: true, changed, hadPlan, city };
+}
+
+export function setDestination(cityId) {
+  return decideDestination(cityId);
+}
+
+export function reopenDestination() {
+  const trip = currentTrip();
+  if (!isOrganizer(trip)) return { ok: false, error: "只有组织者可以重新讨论目的地" };
+  if (!trip.destinationId) return { ok: true, changed: false };
+  trip.destinationId = null;
+  trip.destinationStatus = "undecided";
+  trip.destinationMode = "decide";
+  trip.itinerary = {};
+  trip.itineraryConfirmed = false;
+  trip.destinationDecidedBy = null;
+  trip.destinationDecidedAt = null;
+  addActivity(trip, "重新开始讨论目的地，原行程已清空", "team");
+  emit();
+  return { ok: true, changed: true };
 }
 
 export function regenerateItinerary() {
   const trip = currentTrip();
+  if (!trip.destinationId) return { ok: false, error: "先确定目的地" };
+  if (!isOrganizer(trip)) return { ok: false, error: "只有组织者可以重新生成行程" };
   const city = cityOf(trip);
+  const prefs = trip.members.filter((m) => m.prefDone).length;
   trip.itinerary = generateItinerary(trip, city, trip.members);
-  addActivity(trip, "AI 根据 " + trip.members.filter((m) => m.prefDone).length + " 位成员的偏好，重新规划了 " + trip.days + " 天行程", "ai");
+  trip.itineraryConfirmed = false;
+  addActivity(trip, prefs
+    ? "根据 " + prefs + " 位成员的偏好，生成了 " + trip.days + " 天行程草稿，等待确认"
+    : "生成了一版行程草稿；大家填完偏好后可以重新生成", "ai");
   emit();
+  return { ok: true };
+}
+
+export function confirmItinerary() {
+  const trip = currentTrip();
+  const items = Object.values(trip.itinerary || {}).reduce((n, list) => n + list.length, 0);
+  if (!items) return { ok: false, error: "先生成一版行程" };
+  if (!isOrganizer(trip)) return { ok: false, error: "只有组织者可以确认行程" };
+  trip.itineraryConfirmed = true;
+  trip.itineraryConfirmedBy = me()?.name || "";
+  trip.itineraryConfirmedAt = new Date().toISOString();
+  addActivity(trip, (me()?.name || "组织者") + " 确认了 " + trip.days + " 天行程", "plan");
+  emit();
+  return { ok: true };
 }
 
 export function addItineraryItem(day, payload) {
@@ -536,6 +739,7 @@ export function addItineraryItem(day, payload) {
     votes: [meId()]
   });
   trip.itinerary[day].sort((a, b) => a.time.localeCompare(b.time));
+  trip.itineraryConfirmed = false;
   addActivity(trip, (me()?.name || "有人") + " 在 D" + day + " 加了一项「" + payload.title + "」", "plan");
   emit();
 }
@@ -545,6 +749,7 @@ export function removeItineraryItem(day, itemId) {
   const list = trip.itinerary[day] || [];
   const item = list.find((i) => i.id === itemId);
   trip.itinerary[day] = list.filter((i) => i.id !== itemId);
+  trip.itineraryConfirmed = false;
   if (item) addActivity(trip, (me()?.name || "有人") + " 移除了「" + item.title + "」", "plan");
   emit();
 }
@@ -558,6 +763,7 @@ export function moveItineraryItem(day, itemId, dir) {
   const tmp = list[idx].time;
   list[idx].time = list[target].time;
   list[target].time = tmp;
+  trip.itineraryConfirmed = false;
   emit();
 }
 
@@ -674,10 +880,11 @@ export function setCloudUser(uid) {
 }
 
 export function mergeCloudTrips(trips) {
-  const cloudIds = new Set(trips.map((t) => t.id));
+  const normalized = trips.map(normalizeTrip);
+  const cloudIds = new Set(normalized.map((t) => t.id));
   const locals = state.trips.filter((t) => !t.cloud && !cloudIds.has(t.id));
-  state.trips = [...trips, ...locals];
-  trips.forEach((t) => {
+  state.trips = [...normalized, ...locals];
+  normalized.forEach((t) => {
     if (cloudUid && t.members.some((m) => m.id === cloudUid)) state.meByTrip[t.id] = cloudUid;
   });
   if (!state.trips.some((t) => t.id === state.currentTripId)) {
@@ -687,6 +894,7 @@ export function mergeCloudTrips(trips) {
 }
 
 export function upsertCloudTrip(trip) {
+  trip = normalizeTrip(trip);
   const idx = state.trips.findIndex((t) => t.id === trip.id);
   if (idx >= 0) state.trips[idx] = trip;
   else state.trips.unshift(trip);
@@ -703,23 +911,36 @@ export function dropTripLocal(tripId) {
 
 function buildTrip(payload, members) {
   const meName = payload.name || "我";
-  const trip = {
+  const mode = payload.destinationMode === "known" && payload.destinationId ? "known" : "decide";
+  const destinationId = mode === "known" ? payload.destinationId : null;
+  const city = destinationId ? CITY_MAP[destinationId] : null;
+  const now = new Date().toISOString();
+  return {
     id: uid("trip"),
     name: payload.tripName,
-    destinationId: payload.destinationId || null,
+    destinationId,
+    destinationMode: mode,
+    destinationStatus: destinationId ? "decided" : "undecided",
+    destinationDecidedBy: destinationId ? meName : null,
+    destinationDecidedAt: destinationId ? now : null,
+    decisionRule: "organizer",
     startDate: payload.startDate || addDays(todayISO(), 30),
     days: clamp(Number(payload.days) || 3, 1, 7),
     budgetPerPerson: Number(payload.budget) || 3000,
     inviteCode: genInviteCode(),
-    createdAt: new Date().toISOString(),
+    createdAt: now,
     members,
     candidates: CITIES.map((c) => ({ cityId: c.id, votes: [] })),
     itinerary: {},
+    itineraryConfirmed: false,
     expenses: [],
-    activity: [{ id: uid("a"), text: meName + " 创建了这次毕业旅行", at: new Date().toISOString(), kind: "team" }]
+    activity: [{
+      id: uid("a"),
+      text: meName + (city ? " 创建了这次旅行，目的地「" + city.name + "」" : " 创建了这次旅行，等大家一起定目的地"),
+      at: now,
+      kind: "team"
+    }]
   };
-  if (trip.destinationId) trip.itinerary = generateItinerary(trip, CITY_MAP[trip.destinationId], members);
-  return trip;
 }
 
 function newMember(name, payload, isOrganizer = false, id = null) {
@@ -831,5 +1052,6 @@ export function updateTripSettings(payload) {
   const trip = currentTrip();
   Object.assign(trip, payload);
   if (payload.days) trip.days = clamp(Number(payload.days), 1, 7);
+  if (payload.days || payload.startDate) trip.itineraryConfirmed = false;
   emit();
 }
