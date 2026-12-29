@@ -500,7 +500,7 @@ a { color: inherit; }
   justify-content: space-between;
   gap: 28px;
   padding: 36px 38px 32px;
-  background: linear-gradient(98deg, rgba(28, 17, 10, 0.7) 0%, rgba(30, 18, 10, 0.22) 55%, rgba(30, 18, 10, 0.42) 100%);
+  background: linear-gradient(98deg, rgba(186, 220, 245, 0.75) 0%, rgba(210, 232, 250, 0.45) 55%, rgba(190, 222, 246, 0.6) 100%);
 }
 .hero-main { min-width: 0; }
 .hero-eyebrow {
