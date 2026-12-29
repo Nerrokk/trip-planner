@@ -6,10 +6,6 @@
 
 组队 · 定目的地 · 排行程 · 分摊费用
 
-[![Live Demo](https://img.shields.io/badge/Live_Demo-Online-E4572E?style=flat-square)](https://anonyme321.github.io/graduation-trip-planner/)
-[![Vanilla JS](https://img.shields.io/badge/Vanilla_JS-ES_Modules-F7DF1E?style=flat-square&logo=javascript&logoColor=black)](https://developer.mozilla.org/docs/Web/JavaScript)
-[![Supabase](https://img.shields.io/badge/Supabase-Postgres_%2B_Realtime-3ECF8E?style=flat-square&logo=supabase&logoColor=white)](https://supabase.com)
-[![GitHub Pages](https://img.shields.io/badge/Deploy-GitHub_Pages-222?style=flat-square&logo=github)](https://pages.github.com)
 
 </div>
 
